@@ -1,0 +1,19 @@
+stages:
+  - build
+  - deploy
+  - poster
+
+checkName:
+  stage: build
+  script: 
+    - bash -c '[ -s groupMembers.txt ]'
+
+checkDockerCompose:
+  stage: deploy
+  script: 
+    - bash -c '[ -s docker-compose.yml ]'
+
+checkReport:
+  stage: deploy
+  script:
+    - bash -c '[ -f report.pdf ]'

@@ -1,93 +1,63 @@
-# Project - URL Shortener
+# Project: URL shortener
 
+The goal of this project is to implement the storage backend for a transactional URL shortener service in C++ or RUST (c.f. [bit.ly](https://bit.ly)).
+The backend should be fault tolerant and ensure that URLs produce a consistent short value. Alongside this README, we provide an additional project guideline in URL_Shortener.pdf. 
 
+## Implementation
 
-## Getting started
+To keep the mappings between URL and short id consistent, implement the Raft consensus protocol between storage nodes (see Lecture 5).
+Our workload is a simple key-value storage, where we transactionally insert a new mapping, if it does not exist already.
+For each insert, ship the insert logs to all replicas to ensure a consistent state.
+Replicas should, thus, also be able to answer read-only lookups from a short id to the full URL.
+Remember to keep these lookups efficient by using an index structure.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Workload
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+For the workload, you can use the same [CSV files](https://db.in.tum.de/teaching/ws2425/clouddataprocessing/data/filelist.csv) 
+that we used in the last assignments.
+You can also use the larger [ClickBench](https://github.com/ClickHouse/ClickBench) [hits](https://datasets.clickhouse.com/hits_compatible/hits.tsv.gz) dataset.
 
-## Add your files
+## Deployment
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+Running and deploying your project should be similar to Assignment 4.
+In the containerized environment, be aware that the local container filesystem is stateless.
+When shutting down a container (or when it crashes), its local files are not preserved.
+However, we want that our shortened URLs are persistent, even if we restart all nodes.
 
+For a local Docker setup, you can use [volumes](https://docs.docker.com/storage/volumes/):
 ```
-cd existing_repo
-git remote add origin https://gitlab.db.in.tum.de/cloud-based-data-processing-2425/project-url-shortener.git
-git branch -M main
-git push -uf origin main
+docker volume create cbdp-volume
+docker run --mount source=cbdp-volume,target=/space ...
 ```
 
-## Integrate with your tools
+In Azure Container Instances, [Azure file shares](https://learn.microsoft.com/en-us/azure/container-instances/container-instances-volume-azure-files) have similar semantics:
+```
+az storage share create --name cbdp-volume ...
+az container create --azure-file-volume-share-name cbdp-volume \
+   --azure-file-volume-mount-path /space ...
+```
 
-- [ ] [Set up project integrations](https://gitlab.db.in.tum.de/cloud-based-data-processing-2425/project-url-shortener/-/settings/integrations)
+The default configuration in Azure only allocates 1GB of memory to your instances.
+If your implementation uses more memory for your workload, you can increase the allocated memory when creating an instance.
+E.g., you can create an instance with 4GB:
+```
+az container create --memory 4 ...
+```
 
-## Collaborate with your team
+## Report Questions
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+* Describe the design of your system
+* How does your cluster handle leader crashes?
+   * How long does it take to elect a new leader?
+   * Measure the impact of election timeouts. Investigate what happens when it gets too short / too long.
+* Analyze the load of your nodes:
+   * How much resources do your nodes use?
+   * Where do inserts create most load?
+   * Do lookups distribute the load evenly among replicas?
+* How many nodes should you use for this system? What are their roles?
+* Measure the latency to generate a new short URL
+   * Analyze where your system spends time during this operation
+* Measure the lookup latency to get the URL from a short id
+* How does your system scale?
+   * Measure the latency with increased data inserted, e.g., in 10% increments of inserted short URLs
+   * Measure the system performance with more nodes
