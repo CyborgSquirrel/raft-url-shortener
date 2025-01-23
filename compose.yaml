@@ -1,0 +1,19 @@
+# NOTE: Execute this compose file using `./tool docker-compose ...`. The `tool`
+# script sets environment variables necessary for the compose file.
+services:
+  node:
+    image: cbdp_node
+    pull_policy: never
+    deploy:
+      mode: replicated
+      replicas: 5
+    networks:
+      - nodes
+networks:
+  nodes:
+    ipam:
+      driver: default
+      config:
+        - subnet: ${COMPOSE_SUBNET}
+          ip_range: ${COMPOSE_SUBNET}
+          gateway: 172.16.41.1

@@ -91,6 +91,10 @@ Main () {
       DockerBuild "$@"
     ;;
 
+    docker-compose)
+      docker compose "$@"
+    ;;
+
     *)
       Panic "Unknown command '$action'"
     ;;
