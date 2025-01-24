@@ -5,4 +5,5 @@
 
 int main() {
   std::cout << "Greetings, raft node speaking!" << std::endl;
+  auto t = Test();
 }

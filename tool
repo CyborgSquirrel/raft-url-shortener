@@ -6,10 +6,16 @@ set -x
 source vars.env
 
 DOCKER_LABEL=cbdp
+PROTO_CPP_OUT=proto.gen/cpp
 
 Panic () {
   printf %s "$1"
   exit 1
+}
+
+CXX () {
+  bear --append -- g++ -Wall -fsanitize=address -lprotobuf "$@"
+  # g++ -Wall -fsanitize=address -lprotobuf "$@"
 }
 
 # Builder
@@ -22,6 +28,7 @@ BuilderRun () {
   BuilderBuild
   docker run \
     --label "$DOCKER_LABEL" \
+    --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=.,target=/cbdp/" \
     cbdp_builder \
     "$@"
@@ -31,7 +38,7 @@ BuilderRun () {
 
 ProtoGenInner () {
   mkdir -p proto.gen/cpp
-  protoc --cpp_out=proto.gen/cpp main.proto
+  protoc "--cpp_out=$PROTO_CPP_OUT" main.proto
 }
 
 ProtoGen () {
@@ -44,12 +51,24 @@ ExecutablesBuildInner () {
   ProtoGenInner
   
   mkdir -p target
-  g++ -Wall -fsanitize=address node.cpp -o target/node
-  g++ -Wall -fsanitize=address discovery.cpp -o target/discovery
+  CXX node.cpp $PROTO_CPP_OUT/*.cc -o target/node
+  CXX discovery.cpp $PROTO_CPP_OUT/*.cc -o target/discovery
 }
 
 ExecutablesBuild () {
   BuilderRun ./tool executables-build-inner
+
+  # NOTE Dreadful hack to make paths be relative to this directory, instead of
+  # being relative to /cbdp directory in builder container.
+  [ -f compile_commands.json ] && {
+    local pwd
+    pwd="$BASH_SOURCE"
+    pwd="$( realpath "$pwd" )"
+    pwd="$( dirname "$pwd" )"
+    pwd="$( echo "$pwd" | sed 's_/_\\/_g' )"
+    echo "$pwd"
+    sed -i $"s/: \"\/cbdp/: \"$pwd/g" compile_commands.json
+  }
 }
 
 # Run on Docker

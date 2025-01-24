@@ -1,13 +1,13 @@
 FROM ubuntu:22.04 AS base
 
-RUN apt-get update && apt-get install -y libasan6 iproute2 iputils-ping
+RUN apt-get update && apt-get install -y libasan6 libprotobuf23
 WORKDIR cbdp
 
 # ====================
 
 FROM base AS builder
 
-RUN apt-get install -y g++ protobuf-compiler
+RUN apt-get install -y g++ protobuf-compiler bear
 RUN protoc --version # hopefully 3+
 
 # ====================
