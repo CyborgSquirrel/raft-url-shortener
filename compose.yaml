@@ -1,6 +1,11 @@
 # NOTE: Execute this compose file using `./tool docker-compose ...`. The `tool`
 # script sets environment variables necessary for the compose file.
 services:
+  discovery:
+    image: cbdp_discovery
+    pull_policy: never
+    networks:
+      - nodes
   node:
     image: cbdp_node
     pull_policy: never
@@ -9,6 +14,9 @@ services:
       replicas: 5
     networks:
       - nodes
+    depends_on:
+      discovery:
+        condition: service_started
 networks:
   nodes:
     ipam:

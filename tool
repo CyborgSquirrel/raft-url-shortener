@@ -44,7 +44,8 @@ ExecutablesBuildInner () {
   ProtoGenInner
   
   mkdir -p target
-  g++ -Wall -fsanitize=address main.cpp -o target/node
+  g++ -Wall -fsanitize=address node.cpp -o target/node
+  g++ -Wall -fsanitize=address discovery.cpp -o target/discovery
 }
 
 ExecutablesBuild () {
@@ -57,6 +58,7 @@ DockerBuild () {
   ExecutablesBuild
 
   docker build --label "$DOCKER_LABEL" -t cbdp_node --target node .
+  docker build --label "$DOCKER_LABEL" -t cbdp_discovery --target discovery .
 }
 
 Main () {
@@ -92,6 +94,7 @@ Main () {
     ;;
 
     docker-compose)
+      DockerBuild
       docker compose "$@"
     ;;
 
