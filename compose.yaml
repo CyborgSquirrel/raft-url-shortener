@@ -6,6 +6,7 @@ services:
     pull_policy: never
     networks:
       - nodes
+    env_file: "vars.env"
   node:
     image: cbdp_node
     pull_policy: never
@@ -17,6 +18,7 @@ services:
     depends_on:
       discovery:
         condition: service_started
+    env_file: "vars.env"
 networks:
   nodes:
     ipam:

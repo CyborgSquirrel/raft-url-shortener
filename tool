@@ -9,7 +9,7 @@ DOCKER_LABEL=cbdp
 PROTO_CPP_OUT=proto.gen/cpp
 
 Panic () {
-  printf %s "$1"
+  printf '%s\n' "$1"
   exit 1
 }
 
@@ -39,6 +39,10 @@ BuilderRun () {
 ProtoGenInner () {
   mkdir -p proto.gen/cpp
   protoc "--cpp_out=$PROTO_CPP_OUT" main.proto
+
+  # NOTE: Hack to get rid of protobuf wrong version error, when trying to use
+  # clangd as LSP, with a slightly different version of protobuf.
+  sed -i -e '1,20s*#error*// \0*' $PROTO_CPP_OUT/*.h
 }
 
 ProtoGen () {
@@ -82,8 +86,6 @@ DockerBuild () {
 
 Main () {
   # Parse general args
-  action="$1"; shift
-
   while true; do
     case "$1" in
       *)
@@ -92,8 +94,14 @@ Main () {
     esac
   done
 
+  action="$1"; shift
+
   # Act out action
   case "$action" in
+    builder-run)
+      BuilderRun "$@"
+    ;;
+    
     proto-gen-inner)
       ProtoGenInner "$@"
     ;;
