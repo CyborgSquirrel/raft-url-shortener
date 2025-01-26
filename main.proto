@@ -36,6 +36,11 @@ message AppendEntriesOut {
   bool success = 2;
 }
 
+message NodeOnboarding {
+  repeated string nodes = 1;
+  uint32 id = 2;
+}
+
 message Test {
   string foo = 1;
   int32 bar = 2;

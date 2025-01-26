@@ -54,6 +54,8 @@ u32 raft_id;
 u32 raft_term = 0;
 auto raft_role = Role::Follower;
 bool raft_voted = false;
+std::vector<std::string> node_IPs;
+
 
 bool try_cast_vote_for_term() {
   std::lock_guard<std::mutex> g(state_mx);
@@ -127,8 +129,8 @@ void raft_state_worker() {
 }
 
 void client_worker(int sock_fd) {
-  util::MessageReader reader(sock_fd);
-  util::MessageWriter writer(sock_fd);
+  util::MessageReader<proto::MessageIn> reader(sock_fd);
+  util::MessageWriter<proto::MessageOut> writer(sock_fd);
 
   while (true) {
     proto::MessageIn msg_in = reader.read();
@@ -156,13 +158,54 @@ void client_worker(int sock_fd) {
   }
 }
 
+proto::NodeOnboarding connect_to_discovery_service(const std::string& discovery_ip, const std::string& discovery_port) {
+  int sock_fd;
+  addrinfo hints, *res;
+
+  std::memset(&hints, 0, sizeof hints);
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+
+  if ((err = getaddrinfo(discovery_ip.c_str(), discovery_port.c_str(), &hints, &res)) != 0) {
+    throw std::runtime_error(std::string("getaddrinfo: ") + gai_strerror(err));
+  }
+
+  sock_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+  if (connect(sock_fd, res->ai_addr, res->ai_addrlen) != 0) {
+    close(sock_fd);
+    throw std::runtime_error(std::string("connect: ") + strerror(errno));
+  }
+
+
+  util::MessageReader<proto::NodeOnboarding> reader(sock_fd);
+  util::MessageWriter<proto::NodeOnboarding> writer(sock_fd);
+
+  proto::NodeOnboarding onboarding_message;
+  onboarding_message = reader.read();
+
+  {
+    std::lock_guard<std::mutex> g(state_mx);
+    raft_id = onboarding_message.id();
+    logger.info() << "raft_id=" << raft_id << std::endl;
+    for (int i = 0; i < onboarding_message.nodes_size(); i++) {
+      node_IPs.push_back(onboarding_message.nodes(i));
+    }
+  }
+
+  close(sock_fd);
+
+  return onboarding_message;
+}
+
 int main() {
   logger = util::Logger("node");
+  std::string discovery_ip = "discovery";
 
   std::cout << "Greetings, raft node speaking!" << std::endl;
 
   // Environment variables
   std::string port_str = util::getenv("NODE_PORT");
+  std::string discovery_port_str = util::getenv("DISCOVERY_PORT");
 
   // Listen on socket
   logger.info() << "Setting up socket..." << std::endl;
@@ -199,6 +242,7 @@ int main() {
   listen(server_sock_fd, BACKLOG);
 
   // Contact discovery service
+  proto::NodeOnboarding onboarding_message = connect_to_discovery_service(discovery_ip, discovery_port_str);
   // TODO: Contact discovery service, and get addresses of nodes in cluster.
   // TODO: Ideally discovery service would hand us an ID, but for now it'll just
   // be randomly generated and hopefully unique.

@@ -46,6 +46,8 @@ namespace util {
   }
 
   const u32 RECV_BUF_SIZE = 2048;
+
+  template <typename T>
   struct MessageReader {
     int sock_fd;
 
@@ -57,7 +59,7 @@ namespace util {
       delete[] recv_buf;
     }
 
-    proto::MessageIn read() {
+    T read() {
       buf.clear();
 
       u32 len;
@@ -75,13 +77,14 @@ namespace util {
         buf += recv_buf;
       }
 
-      proto::MessageIn msg;
+      T msg;
       msg.ParseFromString(buf);
 
       return msg;
     }
   };
 
+  template <typename T>
   struct MessageWriter {
     int sock_fd;
 
@@ -89,7 +92,7 @@ namespace util {
 
     MessageWriter(int sock_fd) : sock_fd(sock_fd) { }
 
-    void write(const proto::MessageOut &msg) {
+    void write(const T &msg) {
       buf.clear();
       msg.SerializeToString(&buf);
 
