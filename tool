@@ -96,6 +96,14 @@ DockerBuild () {
   docker build --label "$DOCKER_LABEL" -t cbdp_discovery --target discovery .
 }
 
+DockerKillall () {
+  local to_kill=$( docker ps --filter='label=cbdp' --format=json | jq -r .ID )
+  [ -n "$to_kill" ] && {
+    docker kill $to_kill
+  }
+  docker container prune -f --filter label=cbdp
+}
+
 Main () {
   # Parse general args
   while true; do
@@ -130,6 +138,9 @@ Main () {
 
     docker-build)
       DockerBuild "$@"
+    ;;
+    docker-killall)
+      DockerKillall "$@"
     ;;
 
     docker-compose)
