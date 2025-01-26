@@ -90,16 +90,16 @@ namespace util {
 
     std::string buf;
 
-    MessageWriter(int sock_fd) : sock_fd(sock_fd) { }
+    MessageWriter(int sock_fd) : sock_fd(sock_fd), buf() { }
 
     void write(const T &msg) {
       buf.clear();
       msg.SerializeToString(&buf);
 
-      u32 len = buf.size();
-      len = htonl(len);
-      send(sock_fd, &len, sizeof len, 0);
-      send(sock_fd, buf.c_str(), len, 0);
+      u32 len_h = buf.size();
+      u32 len_n = htonl(len_h);
+      send(sock_fd, &len_n, sizeof len_n, 0);
+      send(sock_fd, buf.c_str(), len_h, 0);
     }
   };
 }

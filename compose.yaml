@@ -24,6 +24,6 @@ networks:
     ipam:
       driver: default
       config:
-        - subnet: ${COMPOSE_SUBNET}
-          ip_range: ${COMPOSE_SUBNET}
+        - subnet: 172.16.41.0/24
+          ip_range: 172.16.41.0/24
           gateway: 172.16.41.1

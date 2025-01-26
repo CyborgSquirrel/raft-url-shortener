@@ -242,13 +242,8 @@ int main() {
   listen(server_sock_fd, BACKLOG);
 
   // Contact discovery service
+  logger.info() << "Contacting discovery service..." << std::endl;
   proto::NodeOnboarding onboarding_message = connect_to_discovery_service(discovery_ip, discovery_port_str);
-  // TODO: Contact discovery service, and get addresses of nodes in cluster.
-  // TODO: Ideally discovery service would hand us an ID, but for now it'll just
-  // be randomly generated and hopefully unique.
-  raft_id = unif(0, 1<<24)(rng);
-
-  logger.info() << "raft_id=" << raft_id << std::endl;
 
   {
     std::thread t(raft_state_worker);

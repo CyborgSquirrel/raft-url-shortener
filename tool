@@ -14,7 +14,9 @@ Panic () {
 }
 
 CXX () {
-  bear --append -- g++ -Wall -fsanitize=address -lprotobuf "$@"
+  bear --append -- g++ -g -Wall -fsanitize=address -lprotobuf "$@"
+  # bear --append -- g++ -g -Wall -lprotobuf "$@"
+
   # g++ -Wall -fsanitize=address -lprotobuf "$@"
 }
 
