@@ -18,6 +18,16 @@ CXX () {
   # g++ -Wall -fsanitize=address -lprotobuf "$@"
 }
 
+_DockerCompose () {
+  command -v docker-compose &> /dev/null && {
+    docker-compose "$@"
+    return "$?"
+  }
+
+  docker compose "$@"
+  return "$?"
+}
+
 # Builder
 
 BuilderBuild () {
@@ -122,7 +132,7 @@ Main () {
 
     docker-compose)
       DockerBuild
-      docker compose "$@"
+      _DockerCompose "$@"
     ;;
 
     *)
