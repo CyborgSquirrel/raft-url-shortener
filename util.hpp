@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
@@ -67,14 +68,14 @@ namespace util {
       len = ntohl(len);
 
       while (len > 0) {
-        i32 recv_len = recv(sock_fd, recv_buf, len, 0);
+        i32 recv_len = recv(sock_fd, recv_buf, std::min(len, RECV_BUF_SIZE), 0);
         if (recv_len == -1) {
           logger.error() << "RIP" << std::endl;
           std::exit(EXIT_FAILURE);
         }
         len -= recv_len;
 
-        buf += recv_buf;
+        buf.append(recv_buf, recv_len);
       }
 
       T msg;
