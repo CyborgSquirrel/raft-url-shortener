@@ -3,8 +3,10 @@
 // CPP includes
 #include <iostream>
 #include <thread>
+#include <map>
 #include <vector>
 #include <mutex>
+#include <condition_variable>
 #include <cstring>
 #include <arpa/inet.h>
 #include <cstring>
@@ -12,7 +14,6 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
-#include <barrier>
 
 // Our includes
 #include "util.hpp"
@@ -20,50 +21,63 @@
 
 using util::logger;
 
+std::mutex barrier_mx;
+std::condition_variable barrier_cv;
+util::i32 barrier = 5;
+
 std::mutex nodesIPs_mx;
-std::barrier barrier{5};
-std::mutex id_mx;
-std::vector<std::string> nodesIPs; // List of nodes' IPs
-uint32_t node_id = 0; // Unique ID for each node
+std::map<std::string, uint32_t> nodesIPs; // Map of nodes' IPs
 thread_local int err;
 const int BACKLOG = 10;
 
-void client_worker(int sock_fd, std::string ip) {
-  util::MessageReader<proto::NodeOnboarding> reader(sock_fd);
-  util::MessageWriter<proto::NodeOnboarding> writer(sock_fd);
+// Unique ID for each node
+// - curr_node_id = 0 reserved as NULL id
+std::mutex id_mx;
+uint32_t curr_node_id = 1; 
+
+void client_worker(util::Socket sock, std::string ip) {
+  util::MessageReader<proto::NodeOnboarding> reader(sock);
+  util::MessageWriter<proto::NodeOnboarding> writer(sock);
 
   // Add IP to list of nodes
+  uint32_t node_id;
   {
     std::lock_guard<std::mutex> g(nodesIPs_mx);
-    nodesIPs.push_back(ip);
+
+    if (nodesIPs.contains(ip)) {
+      std::lock_guard<std::mutex> g(id_mx);
+      nodesIPs[ip] = curr_node_id;
+      curr_node_id++;
+    }
+    
+    node_id = nodesIPs[ip];
   }
 
   // Wait for all nodes to connect
-  barrier.arrive_and_wait();
+  {
+    std::unique_lock<std::mutex> g(barrier_mx);
+    barrier -= 1;
+    barrier_cv.notify_all();
+    barrier_cv.wait(g, [](){ return barrier <= 0; });
+  }
 
   // Prepare the NodeOnboarding message
   proto::NodeOnboarding msg_out;
   {
     std::lock_guard<std::mutex> g(nodesIPs_mx);
 
-    for (const std::string& node_ip : nodesIPs) {
-      if (node_ip != ip){
-        msg_out.add_nodes(node_ip); // Add each IP to the message
+    for (const auto &pair : nodesIPs) {
+      if (pair.first != ip){
+        msg_out.add_nodes(pair.first); // Add each IP to the message
       }
     }
   }
 
   // Add the unique ID to the message
-  {
-    std::lock_guard<std::mutex> g(id_mx);
-    msg_out.set_id(node_id);
-    node_id++;
-  }
+  msg_out.set_id(node_id);
 
   // Send the message
   writer.write(msg_out);
-
-  close(sock_fd);
 }
 
 int main() {
@@ -121,8 +135,10 @@ int main() {
 
     logger.info() << "Received connection from " << ip << ". That's that." << std::endl;
 
-    std::thread t(client_worker, client_sock_fd, ip);
+    util::Socket sock;
+    sock.set_fd(client_sock_fd);
 
+    std::thread t(client_worker, std::move(sock), ip);
     t.detach();
   }
 

@@ -87,7 +87,9 @@ ExecutablesBuild () {
 # Run on Docker
 
 DockerBuild () {
-  ExecutablesBuild
+  [ "$NO_DEPS" ] || {
+    ExecutablesBuild
+  }
 
   docker build --label "$DOCKER_LABEL" -t cbdp_node --target node .
   docker build --label "$DOCKER_LABEL" -t cbdp_discovery --target discovery .
@@ -101,10 +103,22 @@ DockerKillall () {
   docker container prune -f --filter label=cbdp
 }
 
+DockerCompose () {
+  [ "$NO_DEPS" ] || {
+    DockerBuild
+  }
+  DockerKillall
+  _DockerCompose "$@"
+}
+
 Main () {
   # Parse general args
   while true; do
     case "$1" in
+      -n)
+        shift
+        NO_DEPS=1
+      ;;
       *)
         break
       ;;
@@ -141,8 +155,7 @@ Main () {
     ;;
 
     docker-compose)
-      DockerBuild
-      _DockerCompose "$@"
+      DockerCompose "$@"
     ;;
 
     *)

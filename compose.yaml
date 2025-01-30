@@ -10,6 +10,7 @@ services:
   node:
     image: cbdp_node
     pull_policy: never
+    restart: unless-stopped
     deploy:
       mode: replicated
       replicas: 5
@@ -19,6 +20,8 @@ services:
       discovery:
         condition: service_started
     env_file: "vars.env"
+    volumes:
+      - /data
 networks:
   nodes:
     ipam:

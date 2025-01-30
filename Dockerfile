@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y iproute2 iputils-ping
 FROM service AS node
 
 COPY target/node .
-CMD sleep 2 && ip addr && ping -c 1 discovery && ./node && sleep infinity
+CMD mkdir -p /data && sleep 0.1 && ip addr && ping -c 1 discovery && ./node && sleep infinity
 
 # ====================
 

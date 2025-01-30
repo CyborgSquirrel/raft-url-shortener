@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package proto;
 
+// Raft
+
 message MessageIn {
   oneof Content {
     RequestVoteIn requestVoteIn = 1;
@@ -36,12 +38,9 @@ message AppendEntriesOut {
   bool success = 2;
 }
 
+// Discovery service
+
 message NodeOnboarding {
   repeated string nodes = 1;
   uint32 id = 2;
-}
-
-message Test {
-  string foo = 1;
-  int32 bar = 2;
 }
