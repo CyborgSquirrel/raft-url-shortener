@@ -14,7 +14,7 @@ Panic () {
 }
 
 CXX () {
-  bear --append -- g++ -g -Wall -fsanitize=address -lprotobuf "$@"
+  bear --append -- g++ -std=c++20 -g -Wall -fsanitize=address -lprotobuf "$@"
 }
 
 _DockerCompose () {
