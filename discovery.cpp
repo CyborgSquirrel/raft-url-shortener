@@ -12,6 +12,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <barrier>
 
 // Our includes
 #include "util.hpp"
@@ -20,6 +21,7 @@
 using util::logger;
 
 std::mutex nodesIPs_mx;
+std::barrier barrier{5};
 std::mutex id_mx;
 std::vector<std::string> nodesIPs; // List of nodes' IPs
 uint32_t node_id = 0; // Unique ID for each node
@@ -30,14 +32,14 @@ void client_worker(int sock_fd, std::string ip) {
   util::MessageReader<proto::NodeOnboarding> reader(sock_fd);
   util::MessageWriter<proto::NodeOnboarding> writer(sock_fd);
 
-  // Get IP address of the node
-  logger.info() << "Received connection from " << ip << std::endl;
-
   // Add IP to list of nodes
   {
     std::lock_guard<std::mutex> g(nodesIPs_mx);
     nodesIPs.push_back(ip);
   }
+
+  // Wait for all nodes to connect
+  barrier.arrive_and_wait();
 
   // Prepare the NodeOnboarding message
   proto::NodeOnboarding msg_out;
@@ -45,7 +47,9 @@ void client_worker(int sock_fd, std::string ip) {
     std::lock_guard<std::mutex> g(nodesIPs_mx);
 
     for (const std::string& node_ip : nodesIPs) {
-      msg_out.add_nodes(node_ip); // Add each IP to the message
+      if (node_ip != ip){
+        msg_out.add_nodes(node_ip); // Add each IP to the message
+      }
     }
   }
 
