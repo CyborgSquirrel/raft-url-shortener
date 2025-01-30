@@ -254,7 +254,7 @@ int main() {
   // Listen for connections loop
   while (true) {
     sockaddr_storage client_addr;
-    socklen_t client_addr_size;
+    socklen_t client_addr_size = sizeof client_addr;
     int client_sock_fd = accept(server_sock_fd, (sockaddr*) &client_addr, &client_addr_size);
 
     std::thread t(client_worker, client_sock_fd);
