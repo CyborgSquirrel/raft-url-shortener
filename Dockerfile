@@ -14,18 +14,18 @@ RUN protoc --version # hopefully 3+
 
 FROM base AS service
 
-RUN apt-get update && apt-get install -y iproute2 iputils-ping
+RUN apt-get update && apt-get install -y iproute2 iputils-ping valgrind
 
 # ====================
 
 FROM service AS node
 
 COPY target/node .
-CMD ip addr && ping -c 1 discovery && ./node && sleep infinity
+CMD sleep 5 && ip addr && ping -c 1 discovery && ./node && sleep infinity
 
 # ====================
 
 FROM service AS discovery
 
 COPY target/discovery .
-CMD ip addr && ./discovery && sleep infinity
+CMD ip addr && valgrind ./discovery && sleep infinity

@@ -18,6 +18,7 @@
 
 // Our includes
 #include "util.hpp"
+#include "proto.gen/cpp/main.pb.h"
 
 using namespace std::chrono_literals;
 using util::u32;

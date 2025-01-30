@@ -14,8 +14,8 @@ Panic () {
 }
 
 CXX () {
-  bear --append -- g++ -g -Wall -fsanitize=address -lprotobuf "$@"
-  # bear --append -- g++ -g -Wall -lprotobuf "$@"
+  # bear --append -- g++ -g -Wall -fsanitize=address -lprotobuf "$@"
+  bear --append -- g++ -g -Wall -lprotobuf "$@"
 
   # g++ -Wall -fsanitize=address -lprotobuf "$@"
 }
@@ -67,8 +67,9 @@ ExecutablesBuildInner () {
   ProtoGenInner
   
   mkdir -p target
-  CXX node.cpp $PROTO_CPP_OUT/*.cc -o target/node
-  CXX discovery.cpp $PROTO_CPP_OUT/*.cc -o target/discovery
+  CXX -fsanitize=address node.cpp $PROTO_CPP_OUT/*.cc -o target/node
+  # CXX discovery.cpp $PROTO_CPP_OUT/*.cc -o target/discovery
+  CXX discovery.cpp -o target/discovery
 }
 
 ExecutablesBuild () {

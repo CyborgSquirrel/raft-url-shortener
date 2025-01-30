@@ -25,41 +25,41 @@ uint32_t node_id = 0; // Unique ID for each node
 thread_local int err;
 const int BACKLOG = 10;
 
-void client_worker(int sock_fd, std::string ip) {
-  util::MessageReader<proto::NodeOnboarding> reader(sock_fd);
-  util::MessageWriter<proto::NodeOnboarding> writer(sock_fd);
+// void client_worker(int sock_fd, std::string ip) {
+//   util::MessageReader<proto::NodeOnboarding> reader(sock_fd);
+//   util::MessageWriter<proto::NodeOnboarding> writer(sock_fd);
 
-  // Get IP address of the node
-  logger.info() << "Received connection from " << ip << std::endl;
+//   // Get IP address of the node
+//   logger.info() << "Received connection from " << ip << std::endl;
 
-  // Add IP to list of nodes
-  {
-    std::lock_guard<std::mutex> g(nodesIPs_mx);
-    nodesIPs.push_back(ip);
-  }
+//   // Add IP to list of nodes
+//   {
+//     std::lock_guard<std::mutex> g(nodesIPs_mx);
+//     nodesIPs.push_back(ip);
+//   }
 
-  // Prepare the NodeOnboarding message
-  proto::NodeOnboarding msg_out;
-  {
-    std::lock_guard<std::mutex> g(nodesIPs_mx);
+//   // Prepare the NodeOnboarding message
+//   proto::NodeOnboarding msg_out;
+//   {
+//     std::lock_guard<std::mutex> g(nodesIPs_mx);
 
-    for (const std::string& node_ip : nodesIPs) {
-      msg_out.add_nodes(node_ip); // Add each IP to the message
-    }
-  }
+//     for (const std::string& node_ip : nodesIPs) {
+//       msg_out.add_nodes(node_ip); // Add each IP to the message
+//     }
+//   }
 
-  // Add the unique ID to the message
-  {
-    std::lock_guard<std::mutex> g(id_mx);
-    msg_out.set_id(node_id);
-    node_id++;
-  }
+//   // Add the unique ID to the message
+//   {
+//     std::lock_guard<std::mutex> g(id_mx);
+//     msg_out.set_id(node_id);
+//     node_id++;
+//   }
 
-  // Send the message
-  writer.write(msg_out);
+//   // Send the message
+//   writer.write(msg_out);
 
-  close(sock_fd);
-}
+//   close(sock_fd);
+// }
 
 int main() {
   logger = util::Logger("discovery");
@@ -109,14 +109,14 @@ int main() {
     int client_sock_fd = accept(server_sock_fd, (sockaddr*) &client_addr, &client_addr_size);
 
     // Convert IP to string
-    char ipstr[INET6_ADDRSTRLEN];
-    struct sockaddr_in *s = (struct sockaddr_in *)&client_addr;
+    char ipstr[INET6_ADDRSTRLEN+1] = "";
+    sockaddr_in *s = (sockaddr_in *)&client_addr;
     inet_ntop(client_addr.ss_family, &s->sin_addr, ipstr, sizeof ipstr);
     std::string ip(ipstr);
 
-    std::thread t(client_worker, client_sock_fd, ip);
+    // std::thread t(client_worker, client_sock_fd, ip);
 
-    t.detach();
+    // t.detach();
   }
 
 }
