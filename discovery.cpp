@@ -105,14 +105,16 @@ int main() {
   // Accept connections
   while (true) {
     sockaddr_storage client_addr;
-    socklen_t client_addr_size;
+    socklen_t client_addr_size = sizeof(client_addr);
     int client_sock_fd = accept(server_sock_fd, (sockaddr*) &client_addr, &client_addr_size);
 
     // Convert IP to string
-    char ipstr[INET6_ADDRSTRLEN+1] = "";
+    char ipstr[INET_ADDRSTRLEN+1] = "";
     sockaddr_in *s = (sockaddr_in *)&client_addr;
     inet_ntop(client_addr.ss_family, &s->sin_addr, ipstr, sizeof ipstr);
     std::string ip(ipstr);
+
+    logger.info() << "Received connection from " << ip << ". That's that." << std::endl;
 
     // std::thread t(client_worker, client_sock_fd, ip);
 
