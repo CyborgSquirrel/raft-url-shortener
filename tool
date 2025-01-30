@@ -14,10 +14,7 @@ Panic () {
 }
 
 CXX () {
-  # bear --append -- g++ -g -Wall -fsanitize=address -lprotobuf "$@"
-  bear --append -- g++ -g -Wall -lprotobuf "$@"
-
-  # g++ -Wall -fsanitize=address -lprotobuf "$@"
+  bear --append -- g++ -g -Wall -fsanitize=address -lprotobuf "$@"
 }
 
 _DockerCompose () {
@@ -67,9 +64,8 @@ ExecutablesBuildInner () {
   ProtoGenInner
   
   mkdir -p target
-  CXX -fsanitize=address node.cpp $PROTO_CPP_OUT/*.cc -o target/node
-  # CXX discovery.cpp $PROTO_CPP_OUT/*.cc -o target/discovery
-  CXX discovery.cpp -o target/discovery
+  CXX node.cpp $PROTO_CPP_OUT/*.cc -o target/node
+  CXX discovery.cpp $PROTO_CPP_OUT/*.cc -o target/discovery
 }
 
 ExecutablesBuild () {
