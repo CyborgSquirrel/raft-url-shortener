@@ -238,6 +238,7 @@ void request_vote_worker(
       switch (msg.Content_case()) {
         case proto::MessageOut::kRequestVote: {
           logger.info() << "Response from " << node_id << ": " << msg.request_vote().vote_granted() << std::endl;
+          // TODO: update raft_term based on msg
           if (!msg.request_vote().vote_granted()) {
             return;
           }
@@ -306,6 +307,9 @@ void leader_heartbeat_worker(
       // Send the heartbeat
       // logger.debug() << "Sending heartbeat to " << node_id << "..." << std::endl;
       writer.write(msg);
+
+      // TODO: need to wait for response here
+      // TODO: update raft_term based on response
     } catch (const util::SocketException &ex) {
       logger.info() << "SocketException: " << ex.what() << std::endl;
     }
