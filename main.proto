@@ -8,6 +8,7 @@ message MessageIn {
   oneof Content {
     RequestVoteIn request_vote = 1;
     AppendEntriesIn append_entries = 2;
+    ClientRequest client_request = 3;
   }
 }
 
@@ -15,6 +16,7 @@ message MessageOut {
   oneof Content {
     RequestVoteOut request_vote = 1;
     AppendEntriesOut append_entries = 2;
+    ClientResponse client_response = 3;
   }
 }
 
@@ -31,11 +33,21 @@ message RequestVoteOut {
 message AppendEntriesIn {
   uint32 term = 1;
   uint32 leader_id = 2;
+  uint32 prev_log_index = 3;
+  uint32 prev_log_term = 4;
+  repeated LogEntry entries = 5;
+  uint32 leader_commit_index = 6;
 }
 
 message AppendEntriesOut {
   uint32 term = 1;
   bool success = 2;
+}
+
+message LogEntry {
+  uint32 index = 1;
+  uint32 term = 2;
+  string command = 3;
 }
 
 // Discovery service
@@ -71,4 +83,17 @@ message Node {
 
 message NodeSubscribeResp {
   repeated Node nodes = 1;
+}
+
+
+// Handling clients
+
+message ClientRequest {
+  string command = 1;
+}
+
+message ClientResponse {
+  bool success = 1;
+  string result = 2;
+  string error = 3;
 }
