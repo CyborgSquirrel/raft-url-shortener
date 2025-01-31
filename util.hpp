@@ -1,14 +1,21 @@
 #pragma once
 
 // C includes
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <ratio>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <thread>
 #include <unistd.h>
 
 #include <stdexcept>
@@ -17,8 +24,13 @@
 #include <string>
 
 namespace util {
+  using namespace std::chrono_literals;
+  
   using i32 = std::int32_t;
+  using i64 = std::int64_t;
+
   using u32 = std::uint32_t;
+  using u64 = std::uint64_t;
 
   struct Logger {
     std::string name;
@@ -28,6 +40,10 @@ namespace util {
     std::ostream &log(const std::string &level) const {
        std::time_t time = std::time(NULL);
        return (std::cerr << "[" << this->name << "] [t=" << time << "] [" << level << "] ");
+    }
+
+    std::ostream &debug() const {
+      return this->log("debug");
     }
 
     std::ostream &info() const {
@@ -62,33 +78,143 @@ namespace util {
     }
   }
 
+  class SocketException : public std::runtime_error {
+    // C++ syntax strikes again ._.
+    using std::runtime_error::runtime_error;
+  };
+
   const size_t RECV_BUF_SIZE = 2048;
 
-  // TODO: Reliable socket, which re-connects automatically (for leader).
   struct Socket {
+  private:
     int fd;
-    bool opened;
+    bool _opened;
+    u32 _timeout_ms;
+
+    addrinfo *_res; // TODO: get rid of this, no longer necessary
+
     char *_recv_buf; // lazily-initialized, use recv_buf()
 
-    Socket() : opened(false), _recv_buf(nullptr) { }
+    void _connect() {
+      if (_opened) {
+        logger.info() << "Socket already opened" << std::endl;
+        return;
+      }
+
+      int fd = -1;
+      try {
+        fd = socket(_res->ai_family, _res->ai_socktype, _res->ai_protocol);
+        if (fd == -1) {
+          throw SocketException(std::string("socket: ") + strerror(errno));
+        }
+
+        set_fd(fd);
+
+        // Inspired from:
+        // https://stackoverflow.com/a/61960339
+
+        // Temporarily set socket to non-blocking mode
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0) {
+          throw SocketException(std::string("fcntl: ") + strerror(errno));
+        }
+
+        if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+          throw SocketException(std::string("fcntl: ") + strerror(errno));
+        }
+
+        if (::connect(fd, _res->ai_addr, _res->ai_addrlen) < 0) {
+          if (
+               errno != EWOULDBLOCK
+            && errno != EINPROGRESS
+          ) {
+            throw SocketException(std::string("connect: ") + strerror(errno));
+          }
+
+          auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(_timeout_ms);
+
+          while (true) {
+            auto now = std::chrono::steady_clock::now();
+            if (now > deadline) {
+              throw SocketException("Timed out");
+            }
+
+            auto leftover = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+
+            pollfd pfds[] = { { .fd = fd, .events = POLLOUT } };
+            int rc = poll(pfds, 1, leftover.count());
+            if (rc > 0) {
+              int error = 0;
+              socklen_t len = sizeof error;
+              int retval = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len);
+              if (retval == 0) {
+                if (error == EINTR) {
+                  continue;
+                }
+                if (error == 0) {
+                  break;
+                }
+                throw SocketException(std::string("connect: ") + strerror(error));
+              }
+            }
+            if (rc == 0) {
+              throw SocketException("Timed out");
+            }
+          }
+        }
+
+        // Restore socket flags
+        if (fcntl(fd, F_SETFL, flags) < 0) {
+          throw SocketException(std::string("fcntl: ") + strerror(errno));
+        }
+      } catch (SocketException &ex) {
+        logger.info() << "SocketException: " << ex.what() << std::endl;
+        close();
+        throw ex;
+      }
+    }
+
+    void _set_res(addrinfo *res) {
+      if (_res != nullptr) {
+        freeaddrinfo(_res);
+      }
+      _res = res;
+    }
+  public:
+    Socket()
+      : fd(-1)
+      , _opened(false)
+      , _timeout_ms(100)
+      , _res(nullptr)
+      , _recv_buf(nullptr)
+    { }
 
     Socket(Socket &&other) {
       fd = other.fd;
-      opened = other.opened;
-      _recv_buf = nullptr;
+      _opened = other._opened;
+      _timeout_ms = other._timeout_ms;
+      _res = other._res;
+      _recv_buf = other._recv_buf;
 
       other.fd = -1;
-      other.opened = false;
+      other._opened = false;
+      other._timeout_ms = 100;
+      other._res = nullptr;
+      other._recv_buf = nullptr;
+    }
+
+    bool opened() {
+      return _opened;
     }
 
     void set_fd(int fd) {
-      if (opened) {
+      if (_opened) {
         logger.info() << "Socket fd already set" << std::endl;
         return;
       }
 
       this->fd = fd;
-      opened = true;
+      _opened = true;
     }
 
     char *recv_buf() {
@@ -111,27 +237,20 @@ namespace util {
       connect(res);
     }
 
-    void connect(const addrinfo *res) {
-      if (opened) {
+    // Takes ownership of res.
+    void connect(addrinfo *res) {
+      if (_opened) {
         logger.info() << "Socket already opened" << std::endl;
         return;
       }
-      
-      int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-      if (fd == -1) {
-        throw std::runtime_error(std::string("socket: ") + strerror(errno));
-      }
 
-      set_fd(fd);
-
-      if (::connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
-        throw std::runtime_error(std::string("connect: ") + strerror(errno));
-      }
+      _set_res(res);
+      _connect();
     }
 
     void ensure_opened() {
-      if (!opened) {
-        throw std::runtime_error("Socket must be opened");
+      if (!_opened) {
+        throw SocketException("Socket must be opened");
       }
     }
 
@@ -139,51 +258,68 @@ namespace util {
       ensure_opened();
 
       auto buf_outer = buf;
-      {
+      try {
         const char *buf = (const char *) buf_outer;
 
         while (n > 0) {
           size_t cn = ::send(fd, buf, n, flags);
           if (cn == -1) {
-            throw std::runtime_error("send() failed");
+            throw SocketException("send() failed");
           }
           n -= cn;
           buf = buf + n;
         }
+      } catch (const SocketException &ex) {
+        close();
+        logger.info() << "SocketException: " << ex.what() << std::endl;
+        throw ex;
       }
     }
 
     size_t recv(void *buf, size_t n, int flags) {
       ensure_opened();
 
-      return ::recv(fd, buf, n, flags);
+      size_t recv_len = ::recv(fd, buf, n, flags);
+
+      try {
+        if (recv_len == -1) {
+          throw SocketException("recv() failed");
+        }
+      } catch (const SocketException &ex) {
+        close();
+      }
+
+      return recv_len;
     }
 
     void recv(std::string &buf, size_t n) {
       ensure_opened();
 
-      buf.clear();
+      try {
+        buf.clear();
 
-      while (n > 0) {
-        i32 recv_len = ::recv(fd, recv_buf(), std::min(n, RECV_BUF_SIZE), 0);
-        if (recv_len == -1) {
-          throw std::runtime_error("recv() failed");
+        while (n > 0) {
+          size_t recv_len = recv(recv_buf(), std::min(n, RECV_BUF_SIZE), 0);
+          n -= recv_len;
+
+          buf.append(recv_buf(), recv_len);
         }
-        n -= recv_len;
-
-        buf.append(recv_buf(), recv_len);
+      } catch (const SocketException &ex) {
+        logger.info() << "SocketException: " << ex.what() << std::endl;
+        throw ex;
       }
     }
 
     void close() {
-      if (opened) {
+      if (_opened) {
         ::close(fd);
-        opened = false;
+        _opened = false;
       }
     }
 
     ~Socket() {
       close();
+      _set_res(nullptr);
       if (_recv_buf != nullptr) {
         delete[] _recv_buf;
         _recv_buf = nullptr;

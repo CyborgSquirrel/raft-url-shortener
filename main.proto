@@ -6,31 +6,31 @@ package proto;
 
 message MessageIn {
   oneof Content {
-    RequestVoteIn requestVoteIn = 1;
-    AppendEntriesIn appendEntriesIn = 2;
+    RequestVoteIn request_vote = 1;
+    AppendEntriesIn append_entries = 2;
   }
 }
 
 message MessageOut {
   oneof Content {
-    RequestVoteOut requestVoteOut = 1;
-    AppendEntriesOut appendEntriesOut = 2;
+    RequestVoteOut request_vote = 1;
+    AppendEntriesOut append_entries = 2;
   }
 }
 
 message RequestVoteIn {
   uint32 term = 1;
-  uint32 candidateId = 2;
+  uint32 candidate_id = 2;
 }
 
 message RequestVoteOut {
   uint32 term = 1;
-  bool voteGranted = 2;
+  bool vote_granted = 2;
 }
 
 message AppendEntriesIn {
   uint32 term = 1;
-  uint32 leaderId = 2;
+  uint32 leader_id = 2;
 }
 
 message AppendEntriesOut {
@@ -40,7 +40,35 @@ message AppendEntriesOut {
 
 // Discovery service
 
-message NodeOnboarding {
-  repeated string nodes = 1;
+message DiscoveryReq {
+  oneof Content {
+    NodeRegisterReq node_register = 1;
+    NodeSubscribeReq node_subscribe = 2;
+  }
+}
+
+message DiscoveryResp {
+  oneof Content {
+    NodeRegisterResp node_register = 1;
+    NodeSubscribeResp node_subscribe = 2;
+  }
+}
+
+message NodeRegisterReq {
+  uint32 id = 1;
+}
+
+message NodeRegisterResp {
+  uint32 id = 1;
+}
+
+message NodeSubscribeReq { }
+
+message Node {
+  string ip = 1;
   uint32 id = 2;
+}
+
+message NodeSubscribeResp {
+  repeated Node nodes = 1;
 }

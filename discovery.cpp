@@ -1,19 +1,21 @@
 // Discovery service
 
-// CPP includes
-#include <iostream>
-#include <thread>
-#include <map>
-#include <vector>
-#include <mutex>
-#include <condition_variable>
-#include <cstring>
+// C includes
 #include <arpa/inet.h>
+#include <csignal>
+#include <cstdint>
 #include <cstring>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+
+// CPP includes
+#include <iostream>
+#include <thread>
+#include <map>
+#include <mutex>
+#include <condition_variable>
 
 // Our includes
 #include "util.hpp"
@@ -26,7 +28,10 @@ std::condition_variable barrier_cv;
 util::i32 barrier = 5;
 
 std::mutex nodesIPs_mx;
-std::map<std::string, uint32_t> nodesIPs; // Map of nodes' IPs
+std::condition_variable nodesIPs_cv;
+util::u32 epoch = 1; // also protected by nodesIPs_mx
+std::map<uint32_t, std::string> nodesIPs; // map of nodes' IPs
+
 thread_local int err;
 const int BACKLOG = 10;
 
@@ -36,51 +41,97 @@ std::mutex id_mx;
 uint32_t curr_node_id = 1; 
 
 void client_worker(util::Socket sock, std::string ip) {
-  util::MessageReader<proto::NodeOnboarding> reader(sock);
-  util::MessageWriter<proto::NodeOnboarding> writer(sock);
+  try {
+    util::MessageReader<proto::DiscoveryReq> reader(sock);
+    util::MessageWriter<proto::DiscoveryResp> writer(sock);
 
-  // Add IP to list of nodes
-  uint32_t node_id;
-  {
-    std::lock_guard<std::mutex> g(nodesIPs_mx);
+    while (true) {
+      proto::DiscoveryReq msg_req = reader.read();
+      switch (msg_req.Content_case()) {
+        case proto::DiscoveryReq::kNodeRegister: {
+          auto node_register = msg_req.node_register();
 
-    if (nodesIPs.contains(ip)) {
-      std::lock_guard<std::mutex> g(id_mx);
-      nodesIPs[ip] = curr_node_id;
-      curr_node_id++;
-    }
-    
-    node_id = nodesIPs[ip];
-  }
+          uint32_t node_id = node_register.id();
 
-  // Wait for all nodes to connect
-  {
-    std::unique_lock<std::mutex> g(barrier_mx);
-    barrier -= 1;
-    barrier_cv.notify_all();
-    barrier_cv.wait(g, [](){ return barrier <= 0; });
-  }
+          // Assign an id to node, if it needs one
+          if (node_id == 0) {
+            {
+              std::lock_guard<std::mutex> g(id_mx);
+              node_id = curr_node_id;
+              curr_node_id++;
+            }
 
-  // Prepare the NodeOnboarding message
-  proto::NodeOnboarding msg_out;
-  {
-    std::lock_guard<std::mutex> g(nodesIPs_mx);
+            {
+              std::lock_guard<std::mutex> g(nodesIPs_mx);
+              nodesIPs[node_id] = ip;
+              nodesIPs_cv.notify_all();
+              epoch += 1;
+            }
+          }
 
-    for (const auto &pair : nodesIPs) {
-      if (pair.first != ip){
-        msg_out.add_nodes(pair.first); // Add each IP to the message
+          // Wait for all nodes to connect
+          logger.info() << "Waiting for all nodes to connect..." << std::endl;
+          {
+            std::unique_lock<std::mutex> g(barrier_mx);
+            barrier -= 1;
+            barrier_cv.notify_all();
+            barrier_cv.wait(g, [](){ return barrier <= 0; });
+          }
+          logger.info() << "All nodes have connected!" << std::endl;
+
+          proto::DiscoveryResp msg_resp;
+          {
+            auto node_register = msg_resp.mutable_node_register();
+            node_register->set_id(node_id);
+          }
+          writer.write(msg_resp);
+        } break;
+        case proto::DiscoveryReq::kNodeSubscribe: {
+          goto updater_mode;
+        } break;
+        default: {
+          logger.error() << "Unexpected message type " << msg_req.Content_case() << std::endl;
+        } break;
       }
     }
+
+    // Can only be entered through goto
+    if (false) updater_mode: {
+      logger.info() << "Switched to update mode" << std::endl;
+    
+      util::u32 my_epoch = epoch;
+      while (true) {
+        // Send update
+        {
+          proto::DiscoveryResp msg_resp;
+          {
+            auto node_subscribe = msg_resp.mutable_node_subscribe();
+            for (const auto &pair : nodesIPs) {
+              auto node = node_subscribe->add_nodes();
+              node->set_id(pair.first);
+              node->set_ip(pair.second);
+            }
+          }
+          writer.write(msg_resp);
+        }
+      
+        // Wait for nodesIPs to be changed
+        {
+          std::unique_lock<std::mutex> g(nodesIPs_mx);
+          nodesIPs_cv.wait(g, [&](){ return epoch > my_epoch; });
+          my_epoch = epoch;
+        }
+      }
+    }
+  } catch (const util::SocketException &ex) {
+    logger.error() << "SocketException: " << ex.what() << std::endl;
   }
-
-  // Add the unique ID to the message
-  msg_out.set_id(node_id);
-
-  // Send the message
-  writer.write(msg_out);
 }
 
 int main() {
+  // Pls kernel don't kill us on socket disconnect >:(, kthx!
+  std::signal(SIGPIPE, SIG_IGN);
+
   logger = util::Logger("discovery");
 
   std::cout << "Greetings, discovery service speaking!" << std::endl;
