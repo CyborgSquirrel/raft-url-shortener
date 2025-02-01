@@ -40,7 +40,7 @@ using unif = std::uniform_int_distribution<std::mt19937::result_type>;
 std::string PORT_STR;
 std::string DISCOVERY_PORT_STR;
 std::string DISCOVERY_IP = "discovery"; // TODO env var
-std::string URL_STORAGE = "url_storage.txt";
+std::string URL_STORAGE = "helper_urls.txt";
 
 // Random numbers
 thread_local std::random_device dev;
@@ -795,7 +795,7 @@ void client_worker(util::Socket sock)
       case proto::MessageIn::ContentCase::kClientRequest:
       { // Handle client requests
         auto client_request = msg_in.client_request();
-        if (strcmp(client_request.command().c_str(), GET) == 0)
+        if (client_request.command() == GET)
         { // Handle get request
           logger.info() << "Received get request, handling it :)" << std::endl;
           bool found = false;
@@ -816,7 +816,7 @@ void client_worker(util::Socket sock)
             writer.write(msg_out);
           }
         }
-        else if (strcmp(client_request.command().c_str(), SET))
+        else if (client_request.command() == SET)
         { // Handle set request
           {
             std::lock_guard<std::recursive_mutex> g(state_mx);

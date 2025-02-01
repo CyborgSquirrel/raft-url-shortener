@@ -7,12 +7,6 @@ services:
     networks:
       - nodes
     env_file: "vars.env"
-  helper:
-    image: cbdp_helper
-    pull_policy: never
-    networks:
-      - nodes
-    env_file: "vars.env"
   node:
     image: cbdp_node
     pull_policy: never

@@ -1,4 +1,4 @@
-https://example.com/products/electronics/mobile-phones/samsung-galaxy-s24-ultra?ref=campaign&utm_source=google&utm_medium=cpc&utm_campaign=winter_sale
+https://example.com/products/electronics/mobile-phones/samsung-galaxy-s24-ultra?ref=campaign&utm_source=google&utm_medium=cpc&utm_campaign=winter_sale www.google.com
 https://randomsite.org/blog/technology/artificial-intelligence/deep-learning-trends-2025?session=abcdef1234567890&user=guest
 https://testsite.net/articles/programming/cpp-advanced-tutorials?section=networking&subsection=sockets&sort=popularity
 https://mysite.com/profile/user123/dashboard/settings/privacy?tab=preferences&theme=dark

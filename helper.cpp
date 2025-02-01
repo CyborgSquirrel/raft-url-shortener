@@ -81,22 +81,23 @@ namespace discovery {
     }
 }
 
-std::vector<std::string> get_urls(std::ifstream &file) {
-    std::vector<std::string> urls;
-    std::string url;
-    while (std::getline(file, url)) {
-        urls.push_back(url);
-    }
-    return urls;
-}
-
 // Helper service
-void send_requests(std::vector<std::string> urls) {
+void send_requests() {
     while (true) {
         // Seed the random number generator
         std::srand(std::time(nullptr));
 
-        // Select random node
+        // Select command basedd on user input
+        std::string input_url;
+        int command_int;
+
+        std::cout << "Enter command: \n (1): get \n (2): set \n";
+        std::cin >> command_int;
+
+        std::cout << "Enter URL: ";
+        std::cin >> input_url;
+
+        // Select random node to send request to
         std::string node_ip;
         {
             std::lock_guard g(discovery::node_ips_mx);
@@ -121,17 +122,21 @@ void send_requests(std::vector<std::string> urls) {
         util::MessageWriter<proto::MessageIn> writer(sock);
         util::MessageReader<proto::MessageOut> reader(sock);
 
-        // Choose command
-        const char *command = GET; // TODO: for now only READ, later also WRITE
-
-        int random_index = std::rand() % urls.size();
-
-        // Send command
+        
         auto msg_req = proto::MessageIn();
         auto request = msg_req.mutable_client_request();
-        request->set_command(command);
-        request->set_url(urls[random_index]);
-
+        request->set_url(input_url);
+        if (command_int == 1) {
+            // GET command
+            request->set_command(GET);
+        } else if (command_int == 2) {
+            // SET command
+            request->set_command(SET);
+        } else {
+            logger.error() << "Something went wrong. Invalid command, try again." << std::endl;
+            continue;
+        }
+        
         writer.write(msg_req);
 
         // Wait for response
@@ -143,7 +148,6 @@ void send_requests(std::vector<std::string> urls) {
             logger.error() << "Request failed: " << response.error() << std::endl;
         }
 
-
         // Sleep for a while before sending another request
         std::this_thread::sleep_for(2s);
 
@@ -154,20 +158,6 @@ int main() {
     logger = util::Logger("helper");
 
     logger.info() << "Greetings, Helper speaking!" << std::endl;
-
-    // File to read URLs from
-    std::ifstream file("helper_urls.txt");
-    if (!file.is_open()) {
-        logger.error() << "Could not open file helper_urls.txt" << std::endl;
-        return 1;
-    }
-
-    std::vector<std::string> urls = get_urls(file);
-
-    if(urls.empty()) {
-        logger.error() << "No URLs found in file helper_urls.txt" << std::endl;
-        return 1;
-    }
 
     // Environment variables
     HELPER_PORT_STR = util::getenv("HELPER_PORT");
@@ -181,7 +171,7 @@ int main() {
     sleep(2);
 
     // Send requests to nodes
-    std::thread request_thread(send_requests, urls);
+    std::thread request_thread(send_requests);
 
     discovery_worker_thread.join();
     request_thread.join();
