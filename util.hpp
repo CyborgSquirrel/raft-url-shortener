@@ -282,6 +282,9 @@ namespace util {
       size_t recv_len = ::recv(fd, buf, n, flags);
 
       try {
+        if (recv_len == 0) {
+          throw SocketException("socket closed");
+        }
         if (recv_len == -1) {
           throw SocketException("recv() failed");
         }

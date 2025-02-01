@@ -5,12 +5,9 @@
 
 // CPP includes
 #include <iostream>
-#include <random>
 #include <thread>
 #include <map>
 #include <mutex>
-#include <fstream>
-#include <chrono>
 #include <unistd.h>
 
 // Our includes
@@ -23,8 +20,7 @@ using util::i32;
 using util::logger;
 
 // Environment variables
-std::string HELPER_PORT_STR;
-std::string NODE_PORT_STR;
+std::string API_PORT_STR;
 std::string DISCOVERY_PORT_STR;
 std::string DISCOVERY_IP = "discovery"; // TODO env var
 
@@ -117,21 +113,19 @@ void send_requests() {
         // Connect to node
         logger.info() << "Connecting to node " << node_ip << std::endl;
         util::Socket sock;
-        sock.connect(node_ip, NODE_PORT_STR);
+        sock.connect(node_ip, API_PORT_STR);
 
-        util::MessageWriter<proto::MessageIn> writer(sock);
-        util::MessageReader<proto::MessageOut> reader(sock);
+        util::MessageWriter<proto::ClientRequest> writer(sock);
+        util::MessageReader<proto::ClientResponse> reader(sock);
 
-        
-        auto msg_req = proto::MessageIn();
-        auto request = msg_req.mutable_client_request();
-        request->set_url(input_url);
+        auto msg_req = proto::ClientRequest();
+        msg_req.set_url(input_url);
         if (command_int == 1) {
             // GET command
-            request->set_command(GET);
+            msg_req.set_command(GET);
         } else if (command_int == 2) {
             // SET command
-            request->set_command(SET);
+            msg_req.set_command(SET);
         } else {
             logger.error() << "Something went wrong. Invalid command, try again." << std::endl;
             continue;
@@ -140,12 +134,11 @@ void send_requests() {
         writer.write(msg_req);
 
         // Wait for response
-        auto msg_resp = reader.read();
-        auto response = msg_resp.client_response();
-        if (response.success()) {
-            logger.info() << "Received response: " << response.result() << std::endl;
+        proto::ClientResponse msg_resp = reader.read();
+        if (msg_resp.success()) {
+            logger.info() << "Received response: " << msg_resp.result() << std::endl;
         } else {
-            logger.error() << "Request failed: " << response.error() << std::endl;
+            logger.error() << "Request failed: " << msg_resp.error() << std::endl;
         }
 
         // Sleep for a while before sending another request
@@ -160,8 +153,7 @@ int main() {
     logger.info() << "Greetings, Helper speaking!" << std::endl;
 
     // Environment variables
-    HELPER_PORT_STR = util::getenv("HELPER_PORT");
-    NODE_PORT_STR = util::getenv("NODE_PORT");
+    API_PORT_STR = util::getenv("API_PORT");
     DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
 
     // Launch discovery thread
