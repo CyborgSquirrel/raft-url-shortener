@@ -21,13 +21,13 @@
 #include <thread>
 
 // Our includes
-#include "util.hpp"
 #include "proto.gen/cpp/main.pb.h"
+#include "util.hpp"
 
 using namespace std::chrono_literals;
-using util::u32;
 using util::i32;
 using util::logger;
+using util::u32;
 
 thread_local int err;
 const int BACKLOG = 10;
@@ -44,11 +44,30 @@ thread_local std::random_device dev;
 thread_local std::mt19937 rng(dev());
 
 // Raft state
-enum Role {
+enum Role
+{
   Follower,
   Leader,
   Candiate,
 };
+
+// LogEntry
+struct LogEntry
+{
+  uint32_t index;
+  uint32_t term;
+  std::string command;
+};
+
+// Log
+std::vector<LogEntry> my_log;
+
+// Mutex for log
+std::mutex log_mx;
+
+// Commands
+const char *GET = "get";
+const char *SET = "set";
 
 std::mutex state_mx;
 std::condition_variable state_cv;
@@ -59,7 +78,8 @@ u32 raft_leader_id = 0;
 const u32 raft_nodes_no = 5;
 
 // Discovery service
-namespace discovery {
+namespace discovery
+{
   const std::string ID_PATH = "/data/raft-id";
 
   // Node id
@@ -71,7 +91,8 @@ namespace discovery {
   std::mutex node_ips_mx;
   std::map<u32, std::string> node_ips;
 
-  void worker() {
+  void worker()
+  {
     // Connect to discovery service
     logger.info() << "Connecting to discovery..." << std::endl;
 
@@ -83,12 +104,13 @@ namespace discovery {
 
     {
       std::lock_guard g(node_id_mx);
-      
+
       // Recover id from file
       {
         std::ifstream fin(ID_PATH);
         proto::NodeRegisterResp node_register;
-        if (fin.good()) {
+        if (fin.good())
+        {
           logger.info() << "Recovering id..." << std::endl;
           node_register.ParseFromIstream(&fin);
           node_id = node_register.id();
@@ -107,13 +129,18 @@ namespace discovery {
         writer.write(msg_req);
 
         proto::DiscoveryResp msg_resp = reader.read();
-        switch (msg_resp.Content_case()) {
-          case proto::DiscoveryResp::kNodeRegister: {
-            // do nothing
-          } break;
-          default: {
-            throw std::runtime_error(std::string("Unexpected message type"));
-          } break;
+        switch (msg_resp.Content_case())
+        {
+        case proto::DiscoveryResp::kNodeRegister:
+        {
+          // do nothing
+        }
+        break;
+        default:
+        {
+          throw std::runtime_error(std::string("Unexpected message type"));
+        }
+        break;
         }
 
         auto node_register = msg_resp.mutable_node_register();
@@ -139,15 +166,21 @@ namespace discovery {
     }
 
     // Listen to node updates
-    while (true) {
+    while (true)
+    {
       proto::DiscoveryResp msg_resp = reader.read();
-      switch (msg_resp.Content_case()) {
-        case proto::DiscoveryResp::kNodeSubscribe: {
-          // do nothing
-        } break;
-        default: {
-          continue;
-        } break;
+      switch (msg_resp.Content_case())
+      {
+      case proto::DiscoveryResp::kNodeSubscribe:
+      {
+        // do nothing
+      }
+      break;
+      default:
+      {
+        continue;
+      }
+      break;
       }
 
       auto node_subscribe = msg_resp.node_subscribe();
@@ -156,7 +189,8 @@ namespace discovery {
       {
         std::lock_guard<std::mutex> g(node_ips_mx);
         node_ips.clear();
-        for (const auto &node : node_subscribe.nodes()) {
+        for (const auto &node : node_subscribe.nodes())
+        {
           node_ips[node.id()] = node.ip();
         }
       }
@@ -169,9 +203,11 @@ std::mutex raft_voted_mx;
 bool raft_voted = false;
 
 // Returns true if the vote was successful, and false otherwise.
-bool try_cast_vote_for_term() {
+bool try_cast_vote_for_term()
+{
   std::lock_guard<std::mutex> g(raft_voted_mx);
-  if (raft_voted) {
+  if (raft_voted)
+  {
     return false;
   }
   raft_voted = true;
@@ -179,12 +215,15 @@ bool try_cast_vote_for_term() {
 }
 
 // Returns true if the term is valid (i.e. >= our term), and false otherwise.
-bool update_message_term(u32 term) {
+bool update_message_term(u32 term)
+{
   std::lock_guard<std::mutex> g(state_mx);
-  if (term < raft_term) {
+  if (term < raft_term)
+  {
     return false;
   }
-  if (term > raft_term) {
+  if (term > raft_term)
+  {
     {
       std::lock_guard<std::mutex> g(raft_voted_mx);
       raft_voted = false;
@@ -197,18 +236,19 @@ bool update_message_term(u32 term) {
 }
 
 void request_vote_worker(
-  u32 node_id,
-  u32 &votes,
-  std::mutex &votes_mx
-) {
-  try {
+    u32 node_id,
+    u32 &votes,
+    std::mutex &votes_mx)
+{
+  try
+  {
     // Get IP of node
     std::string node_ip;
     {
       std::lock_guard g(discovery::node_ips_mx);
       node_ip = discovery::node_ips[node_id];
     }
-  
+
     // Connect to node
     util::Socket sock;
     sock.connect(node_ip, PORT_STR);
@@ -235,18 +275,23 @@ void request_vote_worker(
     {
       logger.info() << "Waiting for response from " << node_id << "..." << std::endl;
       auto msg = reader.read();
-      switch (msg.Content_case()) {
-        case proto::MessageOut::kRequestVote: {
-          logger.info() << "Response from " << node_id << ": " << msg.request_vote().vote_granted() << std::endl;
+      switch (msg.Content_case())
+      {
+      case proto::MessageOut::kRequestVote:
+      {
+        logger.info() << "Response from " << node_id << ": " << msg.request_vote().vote_granted() << std::endl;
           // TODO: update raft_term based on msg
-          if (!msg.request_vote().vote_granted()) {
-            return;
-          }
-        } break;
-        default: {
-          logger.error() << "Unexpected message type: " << msg.Content_case() << std::endl;
+        if (!msg.request_vote().vote_granted())
+        {
           return;
         }
+      }
+      break;
+      default:
+      {
+        logger.error() << "Unexpected message type: " << msg.Content_case() << std::endl;
+        return;
+      }
       }
     }
 
@@ -254,15 +299,122 @@ void request_vote_worker(
       std::lock_guard<std::mutex> g(votes_mx);
       votes += 1;
     }
-  } catch (const util::SocketException &ex) {
-    logger.error() << "SocketException: "  << ex.what() << std::endl;
+  }
+  catch (const util::SocketException &ex)
+  {
+    logger.error() << "SocketException: " << ex.what() << std::endl;
+  }
+}
+void append_log_entry(const std::string &command)
+{
+  std::lock_guard<std::mutex> g(log_mx);
+  LogEntry log_entry;
+  log_entry.index = my_log.size() + 1;
+  log_entry.term = raft_term;
+  log_entry.command = command;
+  my_log.push_back(log_entry);
+}
+
+LogEntry get_log_entry(uint32_t index)
+{
+  std::lock_guard<std::mutex> g(log_mx);
+  return my_log.at(index - 1); // Assuming index is 1-based
+}
+
+uint32_t get_prev_log_index()
+{
+  std::lock_guard<std::mutex> g(log_mx);
+  return my_log.empty() ? 0 : my_log.back().index - 1;
+}
+
+uint32_t get_prev_log_term()
+{
+  std::lock_guard<std::mutex> g(log_mx);
+  return my_log.empty() ? 0 : get_log_entry(my_log.back().index - 1).term;
+}
+
+void send_append_entries(
+    u32 node_id,
+    u32 &acks,
+    std::mutex &acks_mx)
+{
+  try
+  {
+    // Get IP of node
+    std::string node_ip;
+    {
+      std::lock_guard g(discovery::node_ips_mx);
+      node_ip = discovery::node_ips[node_id];
+    }
+
+    // Connect to node
+    util::Socket sock;
+    sock.connect(node_ip, PORT_STR);
+
+    util::MessageWriter<proto::MessageIn> writer(sock);
+    util::MessageReader<proto::MessageOut> reader(sock);
+
+    // Ask node for vote
+    {
+      logger.info() << "Asking for ack from " << node_id << std::endl;
+      auto msg = proto::MessageIn();
+      {
+        auto append_entries = msg.mutable_append_entries();
+        {
+          std::lock_guard g(state_mx);
+          append_entries->set_term(raft_term);
+        }
+        append_entries->set_leader_id(discovery::node_id);
+        append_entries->set_prev_log_index(get_prev_log_index());
+        append_entries->set_prev_log_term(get_prev_log_term());
+        auto log_entry = get_log_entry(get_prev_log_index() + 1);
+        auto new_entry = append_entries->add_entries();
+        new_entry->set_index(log_entry.index);
+        new_entry->set_term(log_entry.term);
+        new_entry->set_command(log_entry.command);
+        append_entries->set_leader_commit_index(get_prev_log_index());
+      }
+      writer.write(msg);
+    }
+
+    // Wait for response from node
+    {
+      logger.info() << "Waiting for response from " << node_id << "..." << std::endl;
+      auto msg = reader.read();
+      switch (msg.Content_case())
+      {
+      case proto::MessageOut::kRequestVote:
+      {
+        logger.info() << "Response from " << node_id << ": " << msg.request_vote().vote_granted() << std::endl;
+        if (!msg.request_vote().vote_granted())
+        {
+          return;
+        }
+      }
+      break;
+      default:
+      {
+        logger.error() << "Unexpected message type: " << msg.Content_case() << std::endl;
+        return;
+      }
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> g(acks_mx);
+      acks += 1;
+    }
+  }
+  catch (const util::SocketException &ex)
+  {
+    logger.error() << "SocketException: " << ex.what() << std::endl;
   }
 }
 
 void leader_heartbeat_worker(
-  u32 node_id,
-  u32 my_raft_term
-) {
+    u32 node_id,
+    u32 my_raft_term)
+{
   std::string node_ip;
 
   util::Socket sock;
@@ -275,7 +427,8 @@ void leader_heartbeat_worker(
     append_entries->set_term(my_raft_term);
   }
 
-  while (true) {
+  while (true)
+  {
     auto timeout = std::chrono::milliseconds(10);
     // auto timeout = std::chrono::milliseconds(100);
     std::this_thread::sleep_for(timeout);
@@ -283,16 +436,19 @@ void leader_heartbeat_worker(
     // Check if the term has changes, and this worker is no longer necessary
     {
       std::lock_guard<std::mutex> g(state_mx);
-      if (raft_term != my_raft_term) {
+      if (raft_term != my_raft_term)
+      {
         return;
       }
     }
 
-    try {
+    try
+    {
       // Update node_ip
       {
         std::lock_guard g(discovery::node_ips_mx);
-        if (discovery::node_ips[node_id] != node_ip) {
+        if (discovery::node_ips[node_id] != node_ip)
+        {
           logger.debug() << "Node IP updated for " << node_id << std::endl;
           node_ip = discovery::node_ips[node_id];
           sock.close();
@@ -300,17 +456,20 @@ void leader_heartbeat_worker(
       }
 
       // Ensure socket is opened
-      if (!sock.opened()) {
+      if (!sock.opened())
+      {
         sock.connect(node_ip, PORT_STR);
       }
-      
+
       // Send the heartbeat
       // logger.debug() << "Sending heartbeat to " << node_id << "..." << std::endl;
       writer.write(msg);
 
       // TODO: need to wait for response here
       // TODO: update raft_term based on response
-    } catch (const util::SocketException &ex) {
+    }
+    catch (const util::SocketException &ex)
+    {
       logger.info() << "SocketException: " << ex.what() << std::endl;
     }
   }
@@ -321,186 +480,306 @@ std::mutex received_update_mx;
 std::condition_variable received_update_cv;
 bool received_update = false;
 
-void raft_state_worker() {
+void raft_state_worker()
+{
   u32 my_raft_term;
   {
     std::lock_guard<std::mutex> g(state_mx);
     my_raft_term = raft_term;
   }
 
-  while (true) {
-    switch (raft_role) {
-      case Role::Leader: {
-        // Spawn heartbeat threads
+  while (true)
+  {
+    switch (raft_role)
+    {
+    case Role::Leader:
+    {
+      // Spawn heartbeat threads
+      {
+        std::lock_guard<std::mutex> g(discovery::node_ips_mx);
+        for (const auto &pair : discovery::node_ips)
+        {
+          if (pair.first == discovery::node_id)
+          {
+            continue;
+          }
+
+          std::thread t(leader_heartbeat_worker, pair.first, my_raft_term);
+          t.detach();
+        }
+      }
+
+      // Wait for us to be demoted from leader
+      {
+        std::unique_lock<std::mutex> g(state_mx);
+        state_cv.wait(g, [&]()
+                      { return raft_term != my_raft_term; });
+        my_raft_term = raft_term;
+        raft_role = Role::Follower;
+      }
+    }
+    break;
+    case Role::Follower:
+    {
+      auto election_timeout = std::chrono::milliseconds(unif(150, 300)(rng));
+      logger.info() << "Following, election_timeout=" << election_timeout.count() << "ms" << std::endl;
+
+      // Wait for election timeout to run out
+      while (true)
+      {
+        std::unique_lock<std::mutex> g(received_update_mx);
+        received_update_cv.wait_for(g, election_timeout, []()
+                                    { return received_update; });
+        if (!received_update)
+        {
+          break;
+        }
+        received_update = false;
+      }
+
+      logger.info() << "Leader is unresponsive, time for an election!" << std::endl;
+      my_raft_term += 1;
+      update_message_term(my_raft_term);
+
+      {
+        std::lock_guard<std::mutex> g(state_mx);
+        raft_role = Role::Candiate;
+      }
+    }
+    break;
+    case Role::Candiate:
+    {
+      // Carry out election
+
+      // Vote for myself
+      bool success = false;
+      std::mutex votes_mx;
+      u32 votes = 0;
+      if (!try_cast_vote_for_term())
+      {
+        goto done;
+      }
+      votes += 1;
+
+      // TODO: Add way to forfeit election, for situations when leader with
+      // higher term pops up.
+
+      // Ask everyone to vote for me
+      {
+        std::vector<std::thread> threads;
+
         {
           std::lock_guard<std::mutex> g(discovery::node_ips_mx);
-          for (const auto &pair : discovery::node_ips) {
-            if (pair.first == discovery::node_id) {
+          for (const auto &pair : discovery::node_ips)
+          {
+            // Don't ask me to vote for myself
+            if (pair.first == discovery::node_id)
+            {
               continue;
             }
-            
-            std::thread t(leader_heartbeat_worker, pair.first, my_raft_term);
-            t.detach();
-          }
-        }
 
-        // Wait for us to be demoted from leader
-        {
-          std::unique_lock<std::mutex> g(state_mx);
-          state_cv.wait(g, [&](){ return raft_term != my_raft_term; });
-          my_raft_term = raft_term;
-          raft_role = Role::Follower;
-        }
-      } break;
-      case Role::Follower: {
-        auto election_timeout = std::chrono::milliseconds(unif(150, 300)(rng));
-        logger.info() << "Following, election_timeout=" << election_timeout.count() << "ms" << std::endl;
-        
-        // Wait for election timeout to run out
-        while (true) {
-          std::unique_lock<std::mutex> g(received_update_mx);
-          received_update_cv.wait_for(g, election_timeout, [](){ return received_update; });
-          if (!received_update) {
-            break;
-          }
-          received_update = false;
-        }
-
-        logger.info() << "Leader is unresponsive, time for an election!" << std::endl;
-        my_raft_term += 1;
-        update_message_term(my_raft_term);
-
-        {
-          std::lock_guard<std::mutex> g(state_mx);
-          raft_role = Role::Candiate;
-        }
-      } break;
-      case Role::Candiate: {
-        // Carry out election
-
-        // Vote for myself
-        bool success = false;
-        std::mutex votes_mx;
-        u32 votes = 0;
-        if (!try_cast_vote_for_term()) {
-          goto done;
-        }
-        votes += 1;
-
-        // TODO: Add way to forfeit election, for situations when leader with
-        // higher term pops up.
-
-        // Ask everyone to vote for me
-        {
-          std::vector<std::thread> threads;
-
-          {
-            std::lock_guard<std::mutex> g(discovery::node_ips_mx);
-            for (const auto &pair : discovery::node_ips) {
-              // Don't ask me to vote for myself
-              if (pair.first == discovery::node_id) {
-                continue;
-              }
-            
-              std::thread t(
+            std::thread t(
                 request_vote_worker,
                 pair.first,
                 std::ref(votes),
-                std::ref(votes_mx)
-              );
-              threads.push_back(std::move(t));
-            }
-          }
-
-          for (auto &t : threads) {
-            t.join();
+                std::ref(votes_mx));
+            threads.push_back(std::move(t));
           }
         }
 
-        // Check if I won the vote
-        if (votes >= (raft_nodes_no+1)/2) {
-          logger.info() << "I won the vote!" << std::endl;
-          success = true;
+        for (auto &t : threads)
+        {
+          t.join();
         }
+      }
 
-        done: {
-          std::unique_lock<std::mutex> g(state_mx);
-          if (success) {
-            raft_role = Role::Leader;
-            raft_leader_id = discovery::node_id;
-          } else {
-            raft_role = Role::Follower;
-          }
-          state_cv.notify_all();
-        }
-      } break;
+      // Check if I won the vote
+      if (votes >= (raft_nodes_no + 1) / 2)
+      {
+        logger.info() << "I won the vote!" << std::endl;
+        success = true;
+      }
+
+    done:
+    {
+      std::unique_lock<std::mutex> g(state_mx);
+      if (success)
+      {
+        raft_role = Role::Leader;
+        raft_leader_id = discovery::node_id;
+      }
+      else
+      {
+        raft_role = Role::Follower;
+      }
+      state_cv.notify_all();
+    }
+    }
+    break;
     }
   }
 }
 
-void handle_received_update() {
+void handle_append_entries(proto::MessageIn msg_in)
+{
   std::lock_guard<std::mutex> g(received_update_mx);
   received_update = true;
   received_update_cv.notify_all();
+
   // logger.info() << "Received update" << std::endl;
 }
 
-void client_worker(util::Socket sock) {
-  try {
+void handle_client_write(proto::MessageIn msg_in)
+{
+  auto client_request = msg_in.client_request();
+  // apply to log
+  append_log_entry(client_request.command().c_str());
+  // send to all followers
+  proto::MessageIn msg_out;
+  auto append_entries = msg_out.mutable_append_entries();
+  bool success = false;
+  std::mutex acks_mx;
+  u32 acks = 0;
+  {
+    std::vector<std::thread> threads;
+
+    {
+      std::lock_guard<std::mutex> g(discovery::node_ips_mx);
+      for (const auto &pair : discovery::node_ips)
+      {
+        std::thread t(
+            send_append_entries,
+            pair.first,
+            std::ref(acks),
+            std::ref(acks_mx));
+        threads.push_back(std::move(t));
+      }
+    }
+
+    for (auto &t : threads)
+    {
+      t.join();
+    }
+  }
+
+  // Check if I won the vote
+  if (acks >= (raft_nodes_no + 1) / 2)
+  {
+    logger.info() << "I won the vote!" << std::endl;
+    success = true;
+  }
+  // logger.info() << "Log replicated!" << std::endl;
+
+  // apply to state machine
+}
+
+void client_worker(util::Socket sock)
+{
+  try
+  {
     util::MessageReader<proto::MessageIn> reader(sock);
     util::MessageWriter<proto::MessageOut> writer(sock);
 
-    while (true) {
+    while (true)
+    {
       proto::MessageIn msg_in = reader.read();
-      switch (msg_in.Content_case()) {
-        case proto::MessageIn::ContentCase::kRequestVote: {
-          auto request_vote = msg_in.request_vote();
-          if (!update_message_term(request_vote.term())) {
-            continue;
-          }
-          handle_received_update();
-          
-          bool success = try_cast_vote_for_term();
+      switch (msg_in.Content_case())
+      {
+      case proto::MessageIn::ContentCase::kRequestVote:
+      {
+        auto request_vote = msg_in.request_vote();
+        if (!update_message_term(request_vote.term()))
+        {
+          continue;
+        }
+        handle_append_entries(msg_in);
 
-          // TODO: Add other checks for vote
-        
-          logger.info() << "vote=" << success << " for id=" << request_vote.candidate_id() << std::endl;
+        bool success = try_cast_vote_for_term();
 
-          proto::MessageOut msg_out;
-          {
-            auto request_vote = msg_out.mutable_request_vote();
-            {
-              std::lock_guard<std::mutex> g(state_mx);
-              request_vote->set_term(raft_term);
-            }
-            request_vote->set_vote_granted(success);
-          }
-        
-          writer.write(msg_out);
-        } break;
-        case proto::MessageIn::ContentCase::kAppendEntries: {
-          auto append_entries = msg_in.append_entries();
-          if (!update_message_term(append_entries.term())) {
-            continue;
-          }
-          handle_received_update();
+        // TODO: Add other checks for vote
 
+        logger.info() << "vote=" << success << " for id=" << request_vote.candidate_id() << std::endl;
+
+        proto::MessageOut msg_out;
+        {
+          auto request_vote = msg_out.mutable_request_vote();
           {
             std::lock_guard<std::mutex> g(state_mx);
-            raft_leader_id = append_entries.leader_id();
+            request_vote->set_term(raft_term);
           }
-        } break;
-        default: {
-          logger.error() << "Unexpected message type: " << msg_in.Content_case() << std::endl;
-        } break;
+          request_vote->set_vote_granted(success);
+        }
+
+        writer.write(msg_out);
+      }
+      break;
+      case proto::MessageIn::ContentCase::kAppendEntries:
+      {
+        auto append_entries = msg_in.append_entries();
+        if (!update_message_term(append_entries.term()))
+        {
+          continue;
+        }
+        handle_append_entries(msg_in);
+
+        {
+          std::lock_guard<std::mutex> g(state_mx);
+          raft_leader_id = append_entries.leader_id();
+        }
+      }
+      break;
+      case proto::MessageIn::ContentCase::kClientRequest:
+      {
+        auto client_request = msg_in.client_request();
+        if (strcmp(client_request.command().c_str(), GET))
+        {
+          logger.info() << "Received get request, handling it :)" << std::endl;
+          // handle read request
+        }
+        else if (strcmp(client_request.command().c_str(), SET))
+        {
+          {
+            std::lock_guard<std::mutex> g(state_mx);
+            if (raft_role != Role::Leader)
+            {
+              logger.info() << "I'm not a leader, can't process set :(" << std::endl;
+              // send msg to leader
+              // writer.write(msg_in);
+            }
+            else
+            {
+              logger.info() << "Yeah, leader here, processing request" << std::endl;
+              // process request
+              handle_client_write(msg_in);
+            }
+          }
+        }
+        else
+        {
+          logger.error() << "Unknown command: " << client_request.command() << std::endl;
+          // send error message back to client
+          auto client_response = proto::ClientResponse();
+          client_response.set_error("Unknown command");
+          client_response.set_success(false);
+          proto::MessageOut msg_out;
+        }
+      }
+      default:
+      {
+        logger.error() << "Unexpected message type: " << msg_in.Content_case() << std::endl;
+      }
+      break;
       }
     }
-  } catch (const util::SocketException &ex) {
+  }
+  catch (const util::SocketException &ex)
+  {
     logger.error() << "SocketException: " << ex.what() << std::endl;
   }
 }
 
-void client_listener_worker() {
+void client_listener_worker()
+{
   // Listen on socket
   logger.info() << "Setting up socket..." << std::endl;
 
@@ -513,33 +792,36 @@ void client_listener_worker() {
   hints.ai_flags = AI_PASSIVE;
 
   util::getaddrinfo("0.0.0.0", PORT_STR.c_str(), &hints, &res);
-  
+
   /// socket setup
   int server_sock_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-  if (bind(server_sock_fd, res->ai_addr, res->ai_addrlen) != 0) {
+  if (bind(server_sock_fd, res->ai_addr, res->ai_addrlen) != 0)
+  {
     throw std::runtime_error(std::string("bind: ") + strerror(errno));
   }
 
   /// don't reserve the address
   {
     int yes = 1;
-    if (setsockopt(server_sock_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) != 0) {
+    if (setsockopt(server_sock_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) != 0)
+    {
       throw std::runtime_error(std::string("setsockopt: ") + strerror(errno));
-    } 
+    }
   }
 
   listen(server_sock_fd, BACKLOG);
 
   // Listen for connections loop
-  while (true) {
+  while (true)
+  {
     // logger.info() << "Waiting for connection..." << std::endl;
     sockaddr_storage client_addr;
     socklen_t client_addr_size = sizeof client_addr;
-    int client_sock_fd = accept(server_sock_fd, (sockaddr*) &client_addr, &client_addr_size);
+    int client_sock_fd = accept(server_sock_fd, (sockaddr *)&client_addr, &client_addr_size);
 
     {
       // Convert IP to string
-      char ipstr[INET_ADDRSTRLEN+1];
+      char ipstr[INET_ADDRSTRLEN + 1];
       sockaddr_in *s = (sockaddr_in *)&client_addr;
       inet_ntop(client_addr.ss_family, &s->sin_addr, ipstr, sizeof ipstr);
       logger.info() << "Incoming connection from '" << ipstr << "'..." << std::endl;
@@ -553,10 +835,11 @@ void client_listener_worker() {
   }
 }
 
-int main() {
+int main()
+{
   // Pls kernel don't kill us on socket disconnect >:(, kthx!
   std::signal(SIGPIPE, SIG_IGN);
-  
+
   logger = util::Logger("node");
 
   std::cout << "Greetings, raft node speaking!" << std::endl;
@@ -572,7 +855,8 @@ int main() {
   logger.info() << "Waiting for node_id..." << std::endl;
   {
     std::unique_lock<std::mutex> g(discovery::node_id_mx);
-    discovery::node_id_cv.wait(g, [](){ return discovery::node_id != 0; });
+    discovery::node_id_cv.wait(g, []()
+                               { return discovery::node_id != 0; });
   }
 
   // PLS don't cause threading issues -_-
