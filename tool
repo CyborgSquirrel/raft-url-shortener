@@ -113,6 +113,13 @@ DockerCompose () {
   _DockerCompose "$@"
 }
 
+Helper () {
+  [ "$NO_DEPS" ] || {
+    DockerBuild
+  }
+  docker run -it --network cbdp_nodes --env-file ./vars.env cbdp_helper "$@"
+}
+
 Main () {
   # Parse general args
   while true; do
@@ -158,6 +165,10 @@ Main () {
 
     docker-compose)
       DockerCompose "$@"
+    ;;
+
+    helper)
+      Helper "$@"
     ;;
 
     *)

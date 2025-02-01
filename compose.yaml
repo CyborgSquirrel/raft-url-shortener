@@ -30,6 +30,7 @@ services:
       - /data
 networks:
   nodes:
+    name: cbdp_nodes
     ipam:
       driver: default
       config:
