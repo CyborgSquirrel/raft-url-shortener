@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sstream>
 
 // CPP includes
 #include <chrono>
@@ -23,6 +24,7 @@
 // Our includes
 #include "proto.gen/cpp/main.pb.h"
 #include "util.hpp"
+#include "helper_functions.hpp"
 
 using namespace std::chrono_literals;
 using util::i32;
@@ -38,6 +40,7 @@ using unif = std::uniform_int_distribution<std::mt19937::result_type>;
 std::string PORT_STR;
 std::string DISCOVERY_PORT_STR;
 std::string DISCOVERY_IP = "discovery"; // TODO env var
+std::string URL_STORAGE = "url_storage.txt";
 
 // Random numbers
 thread_local std::random_device dev;
@@ -69,12 +72,13 @@ std::mutex log_mx;
 const char *GET = "get";
 const char *SET = "set";
 
-std::mutex state_mx;
-std::condition_variable state_cv;
+std::recursive_mutex state_mx; // use reentrant lock to not cause deadlock
+std::mutex commit_mx;
+std::condition_variable_any state_cv; // use any to be compatible with reentrant lock
 u32 raft_term = 0;
 auto raft_role = Role::Follower;
 u32 raft_leader_id = 0;
-
+u32 raft_commit_index = 0;
 const u32 raft_nodes_no = 5;
 
 // Discovery service
@@ -217,7 +221,7 @@ bool try_cast_vote_for_term()
 // Returns true if the term is valid (i.e. >= our term), and false otherwise.
 bool update_message_term(u32 term)
 {
-  std::lock_guard<std::mutex> g(state_mx);
+  std::lock_guard<std::recursive_mutex> g(state_mx);
   if (term < raft_term)
   {
     return false;
@@ -229,90 +233,28 @@ bool update_message_term(u32 term)
       raft_voted = false;
     }
     raft_leader_id = 0;
-    raft_term = term;
+    {
+      std::lock_guard<std::recursive_mutex> g(state_mx);
+      raft_term = term;
+    }
     state_cv.notify_all();
   }
   return true;
 }
 
-void request_vote_worker(
-    u32 node_id,
-    u32 &votes,
-    std::mutex &votes_mx)
-{
-  try
-  {
-    // Get IP of node
-    std::string node_ip;
-    {
-      std::lock_guard g(discovery::node_ips_mx);
-      node_ip = discovery::node_ips[node_id];
-    }
-
-    // Connect to node
-    util::Socket sock;
-    sock.connect(node_ip, PORT_STR);
-
-    util::MessageWriter<proto::MessageIn> writer(sock);
-    util::MessageReader<proto::MessageOut> reader(sock);
-
-    // Ask node for vote
-    {
-      logger.info() << "Asking for vote from " << node_id << std::endl;
-      auto msg = proto::MessageIn();
-      {
-        auto request_vote = msg.mutable_request_vote();
-        request_vote->set_candidate_id(discovery::node_id);
-        {
-          std::lock_guard g(state_mx);
-          request_vote->set_term(raft_term);
-        }
-      }
-      writer.write(msg);
-    }
-
-    // Wait for response from node
-    {
-      logger.info() << "Waiting for response from " << node_id << "..." << std::endl;
-      auto msg = reader.read();
-      switch (msg.Content_case())
-      {
-      case proto::MessageOut::kRequestVote:
-      {
-        logger.info() << "Response from " << node_id << ": " << msg.request_vote().vote_granted() << std::endl;
-          // TODO: update raft_term based on msg
-        if (!msg.request_vote().vote_granted())
-        {
-          return;
-        }
-      }
-      break;
-      default:
-      {
-        logger.error() << "Unexpected message type: " << msg.Content_case() << std::endl;
-        return;
-      }
-      }
-    }
-
-    {
-      std::lock_guard<std::mutex> g(votes_mx);
-      votes += 1;
-    }
-  }
-  catch (const util::SocketException &ex)
-  {
-    logger.error() << "SocketException: " << ex.what() << std::endl;
-  }
-}
 void append_log_entry(const std::string &command)
-{
-  std::lock_guard<std::mutex> g(log_mx);
+{ // Create entry as a leader
   LogEntry log_entry;
-  log_entry.index = my_log.size() + 1;
-  log_entry.term = raft_term;
-  log_entry.command = command;
-  my_log.push_back(log_entry);
+  {
+    std::lock_guard<std::mutex> g(log_mx);
+    log_entry.index = my_log.size() + 1;
+    {
+      std::lock_guard<std::recursive_mutex> g(state_mx);
+      log_entry.term = raft_term;
+    }
+    log_entry.command = command;
+    my_log.push_back(log_entry);
+  }
 }
 
 LogEntry get_log_entry(uint32_t index)
@@ -333,10 +275,11 @@ uint32_t get_prev_log_term()
   return my_log.empty() ? 0 : get_log_entry(my_log.back().index - 1).term;
 }
 
-void send_append_entries(
+void broadcast_message(
     u32 node_id,
-    u32 &acks,
-    std::mutex &acks_mx)
+    u32 &responses,
+    std::mutex &responses_mx,
+    proto::MessageIn::ContentCase msg_type)
 {
   try
   {
@@ -354,14 +297,30 @@ void send_append_entries(
     util::MessageWriter<proto::MessageIn> writer(sock);
     util::MessageReader<proto::MessageOut> reader(sock);
 
-    // Ask node for vote
+    logger.info() << "Asking for response from " << node_id << std::endl;
+    auto msg = proto::MessageIn();
+
+    switch (msg_type)
     {
-      logger.info() << "Asking for ack from " << node_id << std::endl;
-      auto msg = proto::MessageIn();
-      {
+
+    case proto::MessageIn::ContentCase::kRequestVote:
+    {   // Broadcast part of election, ask for votes
+      { // prep message for vote
+        auto request_vote = msg.mutable_request_vote();
+        request_vote->set_candidate_id(discovery::node_id);
+        {
+          std::lock_guard<std::recursive_mutex> g(state_mx);
+          request_vote->set_term(raft_term);
+        }
+      }
+    }
+    break;
+    case proto::MessageIn::ContentCase::kAppendEntries:
+    {   // Broadcast part of leader, send log entries
+      { // prep message for append entries
         auto append_entries = msg.mutable_append_entries();
         {
-          std::lock_guard g(state_mx);
+          std::lock_guard<std::recursive_mutex> g(state_mx);
           append_entries->set_term(raft_term);
         }
         append_entries->set_leader_id(discovery::node_id);
@@ -372,37 +331,72 @@ void send_append_entries(
         new_entry->set_index(log_entry.index);
         new_entry->set_term(log_entry.term);
         new_entry->set_command(log_entry.command);
-        append_entries->set_leader_commit_index(get_prev_log_index());
+        {
+          std::lock_guard<std::mutex> g(commit_mx);
+          append_entries->set_leader_commit_index(raft_commit_index);
+        }
       }
-      writer.write(msg);
+    }
+    break;
+    default:
+    { // not yet handled
+      return;
+    }
+    break;
     }
 
+    // Send vote request or append entries to node
+    writer.write(msg);
     // Wait for response from node
+    logger.info() << "Waiting for response from " << node_id << "..." << std::endl;
+    auto msg_in = reader.read();
+    switch (msg_in.Content_case())
     {
-      logger.info() << "Waiting for response from " << node_id << "..." << std::endl;
-      auto msg = reader.read();
-      switch (msg.Content_case())
+    case proto::MessageOut::ContentCase::kRequestVote:
+    { // Response to vote request
+      logger.info() << "Response from " << node_id << ": " << msg_in.request_vote().vote_granted() << std::endl;
+      // TODO: update raft_term based on msg_in
+      if (!msg_in.request_vote().vote_granted())
       {
-      case proto::MessageOut::kRequestVote:
-      {
-        logger.info() << "Response from " << node_id << ": " << msg.request_vote().vote_granted() << std::endl;
-        if (!msg.request_vote().vote_granted())
-        {
+        if (!update_message_term(msg_in.request_vote().term()))
+        { // fall back to follower
+          return;
+        }
+        // if vote not granted, ignore
+        return;
+      }
+      else
+      { // vote granted
+        std::lock_guard<std::mutex> g(responses_mx);
+        responses += 1;
+      }
+    }
+    break;
+    case proto::MessageOut::kAppendEntries:
+    {
+      if (!msg_in.append_entries().success())
+      { // Append entries failed on a follower
+        if (!update_message_term(msg_in.append_entries().term()))
+        { // fall back to follower
+          return;
+        }
+        else
+        { // retry until common log is achieved
           return;
         }
       }
-      break;
-      default:
-      {
-        logger.error() << "Unexpected message type: " << msg.Content_case() << std::endl;
-        return;
-      }
+      else
+      { // Append entries successful
+        std::lock_guard<std::mutex> g(responses_mx);
+        responses += 1;
       }
     }
-
+    break;
+    default:
     {
-      std::lock_guard<std::mutex> g(acks_mx);
-      acks += 1;
+      logger.error() << "Unexpected message type: " << msg_in.Content_case() << std::endl;
+      return;
+    }
     }
   }
   catch (const util::SocketException &ex)
@@ -435,7 +429,7 @@ void leader_heartbeat_worker(
 
     // Check if the term has changes, and this worker is no longer necessary
     {
-      std::lock_guard<std::mutex> g(state_mx);
+      std::lock_guard<std::recursive_mutex> g(state_mx);
       if (raft_term != my_raft_term)
       {
         return;
@@ -484,7 +478,7 @@ void raft_state_worker()
 {
   u32 my_raft_term;
   {
-    std::lock_guard<std::mutex> g(state_mx);
+    std::lock_guard<std::recursive_mutex> g(state_mx);
     my_raft_term = raft_term;
   }
 
@@ -511,7 +505,7 @@ void raft_state_worker()
 
       // Wait for us to be demoted from leader
       {
-        std::unique_lock<std::mutex> g(state_mx);
+        std::unique_lock<std::recursive_mutex> g(state_mx);
         state_cv.wait(g, [&]()
                       { return raft_term != my_raft_term; });
         my_raft_term = raft_term;
@@ -542,7 +536,7 @@ void raft_state_worker()
       update_message_term(my_raft_term);
 
       {
-        std::lock_guard<std::mutex> g(state_mx);
+        std::lock_guard<std::recursive_mutex> g(state_mx);
         raft_role = Role::Candiate;
       }
     }
@@ -579,10 +573,11 @@ void raft_state_worker()
             }
 
             std::thread t(
-                request_vote_worker,
+                broadcast_message,
                 pair.first,
                 std::ref(votes),
-                std::ref(votes_mx));
+                std::ref(votes_mx),
+                proto::MessageIn::ContentCase::kRequestVote);
             threads.push_back(std::move(t));
           }
         }
@@ -602,7 +597,7 @@ void raft_state_worker()
 
     done:
     {
-      std::unique_lock<std::mutex> g(state_mx);
+      std::unique_lock<std::recursive_mutex> g(state_mx);
       if (success)
       {
         raft_role = Role::Leader;
@@ -620,57 +615,67 @@ void raft_state_worker()
   }
 }
 
-void handle_append_entries(proto::MessageIn msg_in)
-{
+void handle_heartbeat(proto::MessageIn msg_in)
+{ // take care of update
   std::lock_guard<std::mutex> g(received_update_mx);
   received_update = true;
   received_update_cv.notify_all();
-
   // logger.info() << "Received update" << std::endl;
 }
 
-void handle_client_write(proto::MessageIn msg_in)
-{
+bool process_set_request(proto::MessageIn msg_in)
+{ // Process set request as a leader
   auto client_request = msg_in.client_request();
-  // apply to log
+  // Append command to log
   append_log_entry(client_request.command().c_str());
-  // send to all followers
+  // Send Append Entries to followers
   proto::MessageIn msg_out;
   auto append_entries = msg_out.mutable_append_entries();
   bool success = false;
   std::mutex acks_mx;
   u32 acks = 0;
-  {
-    std::vector<std::thread> threads;
 
+  { // Create threads to send message to each follower
+    std::vector<std::thread> threads;
     {
       std::lock_guard<std::mutex> g(discovery::node_ips_mx);
       for (const auto &pair : discovery::node_ips)
       {
         std::thread t(
-            send_append_entries,
+            broadcast_message,
             pair.first,
             std::ref(acks),
-            std::ref(acks_mx));
+            std::ref(acks_mx),
+            proto::MessageIn::ContentCase::kAppendEntries);
         threads.push_back(std::move(t));
       }
     }
-
+    // Wait for all threads to finish
     for (auto &t : threads)
     {
       t.join();
     }
   }
 
-  // Check if I won the vote
+  // Check if I can commit
   if (acks >= (raft_nodes_no + 1) / 2)
   {
-    logger.info() << "I won the vote!" << std::endl;
+    logger.info() << "Quorum achieved, can commit" << std::endl;
     success = true;
   }
   // logger.info() << "Log replicated!" << std::endl;
-
-  // apply to state machine
+  if (success)
+  { // Write to state machine
+    std::ofstream fout(URL_STORAGE, std::ios::app);
+    fout << client_request.url() << " " << client_request.command() << std::endl;
+    fout.close();
+    // TODO: ^ lock file
+    { // Commit entry
+      std::lock_guard<std::mutex> g(commit_mx);
+      raft_commit_index += 1;
+    }
+  }
+  return success;
 }
 
 void client_worker(util::Socket sock)
@@ -681,18 +686,18 @@ void client_worker(util::Socket sock)
     util::MessageWriter<proto::MessageOut> writer(sock);
 
     while (true)
-    {
+    { // Read messages
       proto::MessageIn msg_in = reader.read();
       switch (msg_in.Content_case())
       {
       case proto::MessageIn::ContentCase::kRequestVote:
-      {
+      { // Handle vote requests
         auto request_vote = msg_in.request_vote();
         if (!update_message_term(request_vote.term()))
         {
           continue;
         }
-        handle_append_entries(msg_in);
+        handle_heartbeat(msg_in);
 
         bool success = try_cast_vote_for_term();
 
@@ -701,10 +706,10 @@ void client_worker(util::Socket sock)
         logger.info() << "vote=" << success << " for id=" << request_vote.candidate_id() << std::endl;
 
         proto::MessageOut msg_out;
-        {
+        { // Send vote response
           auto request_vote = msg_out.mutable_request_vote();
           {
-            std::lock_guard<std::mutex> g(state_mx);
+            std::lock_guard<std::recursive_mutex> g(state_mx);
             request_vote->set_term(raft_term);
           }
           request_vote->set_vote_granted(success);
@@ -714,43 +719,132 @@ void client_worker(util::Socket sock)
       }
       break;
       case proto::MessageIn::ContentCase::kAppendEntries:
-      {
+      { // Handle append entries
         auto append_entries = msg_in.append_entries();
         if (!update_message_term(append_entries.term()))
-        {
+        { // Term is not valid
+          // send error back to "leader"?
           continue;
         }
-        handle_append_entries(msg_in);
-
+        handle_heartbeat(msg_in);
+        if (append_entries.entries_size() == 0)
+        { // Heartbeat
+          // logger.info() << "Received heartbeat" << std::endl;
+          // not sure if needs sending back
+          // proto::MessageOut msg_out;
+          // auto append_entries = msg_out.mutable_append_entries();
+          // append_entries->set_success(true);
+          // writer.write(msg_out);
+        }
+        else
+        { // Log entries
+          logger.info() << "Received log entries" << std::endl;
+          bool success = false;
+          {
+            std::lock_guard<std::mutex> g(log_mx);
+            if (append_entries.prev_log_index() == 0 && append_entries.entries(0).index() == 0)
+            { // First entry
+              success = true;
+            }
+            else
+            {
+              if (append_entries.prev_log_index() > my_log.size())
+              { // Log is too short, request log fix
+                success = false;
+              }
+              else
+              {
+                if (get_log_entry(append_entries.prev_log_index()).term == append_entries.prev_log_term())
+                { // Log is consistent
+                  success = true;
+                }
+                else
+                { // Log is inconsistent, request log fix
+                  success = false;
+                }
+              }
+            }
+              if (success)
+              { // Append entries
+                for (const auto &entry : append_entries.entries())
+                {
+                  std::lock_guard<std::mutex> g(log_mx);
+                  LogEntry log_entry;
+                  log_entry.index = entry.index();
+                  log_entry.term = entry.term();
+                  log_entry.command = entry.command();
+                  my_log.push_back(log_entry);
+                }
+              }
+          }
+          { // Update commit index
+            std::lock_guard<std::mutex> g(commit_mx);
+            raft_commit_index = append_entries.leader_commit_index();
+          }
+          proto::MessageOut msg_out;
+          auto append_entries = msg_out.mutable_append_entries();
+          append_entries->set_success(success);
+          writer.write(msg_out);
+        }
         {
-          std::lock_guard<std::mutex> g(state_mx);
+          std::lock_guard<std::recursive_mutex> g(state_mx);
           raft_leader_id = append_entries.leader_id();
         }
       }
       break;
       case proto::MessageIn::ContentCase::kClientRequest:
-      {
+      { // Handle client requests
         auto client_request = msg_in.client_request();
-        if (strcmp(client_request.command().c_str(), GET))
-        {
+        if (strcmp(client_request.command().c_str(), GET) == 0)
+        { // Handle get request
           logger.info() << "Received get request, handling it :)" << std::endl;
-          // handle read request
+          bool found = false;
+          std::string result = get_short_url(client_request.url(), URL_STORAGE);
+          found = !result.empty();
+          proto::MessageOut msg_out;
+          auto response = msg_out.mutable_client_response();
+          if (found)
+          {
+            response->set_success(true);
+            response->set_result(result);
+            writer.write(msg_out);
+          }
+          else
+          {
+            response->set_success(false);
+            response->set_error("URL not found");
+            writer.write(msg_out);
+          }
         }
         else if (strcmp(client_request.command().c_str(), SET))
-        {
+        { // Handle set request
           {
-            std::lock_guard<std::mutex> g(state_mx);
-            if (raft_role != Role::Leader)
+            std::lock_guard<std::recursive_mutex> g(state_mx);
             {
-              logger.info() << "I'm not a leader, can't process set :(" << std::endl;
-              // send msg to leader
-              // writer.write(msg_in);
-            }
-            else
-            {
-              logger.info() << "Yeah, leader here, processing request" << std::endl;
-              // process request
-              handle_client_write(msg_in);
+              if (raft_role != Role::Leader)
+              {
+                logger.info() << "I'm not a leader, can't process this request :(" << std::endl;
+                proto::MessageOut msg_out;
+                auto response = msg_out.mutable_client_response();
+                response->set_success(false);
+                response->set_error("Not a leader");
+                writer.write(msg_out);
+                return;
+              }
+              else
+              {
+                logger.info() << "Leader here, processing request" << std::endl;
+                bool result = process_set_request(msg_in);
+                proto::MessageOut msg_out;
+                auto response = msg_out.mutable_client_response();
+                response->set_success(false);
+                if (!result)
+                {
+                  response->set_error("Quorum not achieved");
+                }
+                writer.write(msg_out);
+                return;
+              }
             }
           }
         }
@@ -764,6 +858,7 @@ void client_worker(util::Socket sock)
           proto::MessageOut msg_out;
         }
       }
+      break;
       default:
       {
         logger.error() << "Unexpected message type: " << msg_in.Content_case() << std::endl;
@@ -779,11 +874,10 @@ void client_worker(util::Socket sock)
 }
 
 void client_listener_worker()
-{
-  // Listen on socket
+{ // Listen on socket
   logger.info() << "Setting up socket..." << std::endl;
 
-  /// getaddrinfo
+  // getaddrinfo
   addrinfo hints, *res;
 
   std::memset(&hints, 0, sizeof hints);
@@ -793,14 +887,14 @@ void client_listener_worker()
 
   util::getaddrinfo("0.0.0.0", PORT_STR.c_str(), &hints, &res);
 
-  /// socket setup
+  // socket setup
   int server_sock_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
   if (bind(server_sock_fd, res->ai_addr, res->ai_addrlen) != 0)
   {
     throw std::runtime_error(std::string("bind: ") + strerror(errno));
   }
 
-  /// don't reserve the address
+  // don't reserve the address
   {
     int yes = 1;
     if (setsockopt(server_sock_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) != 0)
@@ -819,8 +913,7 @@ void client_listener_worker()
     socklen_t client_addr_size = sizeof client_addr;
     int client_sock_fd = accept(server_sock_fd, (sockaddr *)&client_addr, &client_addr_size);
 
-    {
-      // Convert IP to string
+    { // Convert IP to string
       char ipstr[INET_ADDRSTRLEN + 1];
       sockaddr_in *s = (sockaddr_in *)&client_addr;
       inet_ntop(client_addr.ss_family, &s->sin_addr, ipstr, sizeof ipstr);
@@ -830,6 +923,7 @@ void client_listener_worker()
     util::Socket sock;
     sock.set_fd(client_sock_fd);
 
+    // handle connection in separate thread
     std::thread t(client_worker, std::move(sock));
     t.detach();
   }
@@ -861,6 +955,8 @@ int main()
 
   // PLS don't cause threading issues -_-
   logger = util::Logger("node-" + std::to_string(discovery::node_id));
+
+  // TODO: Create url_storage.txt file if it doesn't exist
 
   // Launch more threads
   std::thread raft_state_thread(raft_state_worker);
