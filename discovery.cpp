@@ -89,6 +89,21 @@ void client_worker(util::Socket sock, std::string ip) {
         case proto::DiscoveryReq::kNodeSubscribe: {
           goto updater_mode;
         } break;
+        case proto::DiscoveryReq::kHelperSubscribe: {
+          logger.info() << "Helper subscribed" << std::endl;
+
+          // Send list of nodes to helper
+          proto::DiscoveryResp msg_resp;
+          {
+            auto node_subscribe = msg_resp.mutable_node_subscribe();
+            for (const auto &pair : nodesIPs) {
+              auto node = node_subscribe->add_nodes();
+              node->set_id(pair.first);
+              node->set_ip(pair.second);
+            }
+          }
+          writer.write(msg_resp);
+        } break;
         default: {
           logger.error() << "Unexpected message type " << msg_req.Content_case() << std::endl;
         } break;

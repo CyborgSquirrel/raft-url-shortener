@@ -66,6 +66,7 @@ ExecutablesBuildInner () {
   mkdir -p target
   CXX node.cpp $PROTO_CPP_OUT/*.cc -o target/node
   CXX discovery.cpp $PROTO_CPP_OUT/*.cc -o target/discovery
+  CXX helper.cpp $PROTO_CPP_OUT/*.cc -o target/helper
 }
 
 ExecutablesBuild () {
@@ -93,6 +94,7 @@ DockerBuild () {
 
   docker build --label "$DOCKER_LABEL" -t cbdp_node --target node .
   docker build --label "$DOCKER_LABEL" -t cbdp_discovery --target discovery .
+  docker build --label "$DOCKER_LABEL" -t cbdp_helper --target helper .
 }
 
 DockerKillall () {
