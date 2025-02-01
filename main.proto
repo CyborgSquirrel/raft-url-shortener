@@ -56,6 +56,7 @@ message DiscoveryReq {
   oneof Content {
     NodeRegisterReq node_register = 1;
     NodeSubscribeReq node_subscribe = 2;
+    HelperSubscribeReq helper_subscribe = 3;
   }
 }
 
@@ -75,6 +76,8 @@ message NodeRegisterResp {
 }
 
 message NodeSubscribeReq { }
+
+message HelperSubscribeReq { }
 
 message Node {
   string ip = 1;
