@@ -105,7 +105,7 @@ void client_worker(util::Socket sock, std::string ip) {
           writer.write(msg_resp);
         } break;
         default: {
-          logger.error() << "Unexpected message type " << msg_req.Content_case() << std::endl;
+          // logger.error() << "Unexpected message type " << msg_req.Content_case() << std::endl;
         } break;
       }
     }

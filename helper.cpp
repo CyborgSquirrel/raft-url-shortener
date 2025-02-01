@@ -11,6 +11,7 @@
 #include <mutex>
 #include <fstream>
 #include <chrono>
+#include <unistd.h>
 
 // Our includes
 #include "util.hpp"
@@ -94,9 +95,6 @@ void send_requests(std::vector<std::string> urls) {
         // Seed the random number generator
         std::srand(std::time(nullptr));
 
-        // File to read URLs from
-        std::ifstream file("helper_urls.txt");
-
         // Select random node
         std::string node_ip;
         {
@@ -177,8 +175,12 @@ int main() {
     // Launch discovery thread
     std::thread discovery_worker_thread(discovery::worker);
 
+    // Sleep for a while to allow discovery to connect
+    sleep(2);
+
     // Send requests to nodes
     std::thread request_thread(send_requests, urls);
 
     discovery_worker_thread.join();
+    request_thread.join();
 }
