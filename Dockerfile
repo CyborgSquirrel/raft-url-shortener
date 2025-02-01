@@ -28,6 +28,7 @@ CMD mkdir -p /data && sleep 0.1 && ip addr && ping -c 1 discovery && ./node && s
 FROM service AS helper
 
 COPY target/helper .
+COPY helper_urls.txt .
 CMD sleep 2 && ip addr && ./helper && sleep infinity
 
 # ====================

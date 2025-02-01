@@ -93,6 +93,7 @@ message NodeSubscribeResp {
 
 message ClientRequest {
   string command = 1;
+  string url = 2;
 }
 
 message ClientResponse {
