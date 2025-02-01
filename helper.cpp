@@ -23,7 +23,8 @@ using util::i32;
 using util::logger;
 
 // Environment variables
-std::string PORT_STR;
+std::string HELPER_PORT_STR;
+std::string NODE_PORT_STR;
 std::string DISCOVERY_PORT_STR;
 std::string DISCOVERY_IP = "discovery"; // TODO env var
 
@@ -115,7 +116,7 @@ void send_requests(std::vector<std::string> urls) {
         // Connect to node
         logger.info() << "Connecting to node " << node_ip << std::endl;
         util::Socket sock;
-        sock.connect(node_ip, PORT_STR);
+        sock.connect(node_ip, NODE_PORT_STR);
 
         util::MessageWriter<proto::MessageIn> writer(sock);
         util::MessageReader<proto::MessageOut> reader(sock);
@@ -169,7 +170,8 @@ int main() {
     }
 
     // Environment variables
-    PORT_STR = util::getenv("HELPER_PORT");
+    HELPER_PORT_STR = util::getenv("HELPER_PORT");
+    NODE_PORT_STR = util::getenv("NODE_PORT");
     DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
 
     // Launch discovery thread
