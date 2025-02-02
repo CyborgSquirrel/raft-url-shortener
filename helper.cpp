@@ -58,6 +58,8 @@ namespace discovery {
                     // do nothing
                 }break;
                 default: {
+                    logger.error() << "Unexpected message type: " << msg_resp.Content_case() << std::endl;
+                    logger.info() << "Try again..." << std::endl;
                     continue;
                 }break;
             }
