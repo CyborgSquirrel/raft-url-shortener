@@ -91,11 +91,9 @@ namespace util {
     bool _opened;
     u32 _timeout_ms;
 
-    addrinfo *_res; // TODO: get rid of this, no longer necessary
-
     char *_recv_buf; // lazily-initialized, use recv_buf()
 
-    void _connect() {
+    void _connect(addrinfo *res) {
       if (_opened) {
         logger.info() << "Socket already opened" << std::endl;
         return;
@@ -103,7 +101,7 @@ namespace util {
 
       int fd = -1;
       try {
-        fd = socket(_res->ai_family, _res->ai_socktype, _res->ai_protocol);
+        fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
         if (fd == -1) {
           throw SocketException(std::string("socket: ") + strerror(errno));
         }
@@ -123,7 +121,7 @@ namespace util {
           throw SocketException(std::string("fcntl: ") + strerror(errno));
         }
 
-        if (::connect(fd, _res->ai_addr, _res->ai_addrlen) < 0) {
+        if (::connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
           if (
                errno != EWOULDBLOCK
             && errno != EINPROGRESS
@@ -173,19 +171,11 @@ namespace util {
         throw ex;
       }
     }
-
-    void _set_res(addrinfo *res) {
-      if (_res != nullptr) {
-        freeaddrinfo(_res);
-      }
-      _res = res;
-    }
   public:
     Socket()
       : fd(-1)
       , _opened(false)
       , _timeout_ms(100)
-      , _res(nullptr)
       , _recv_buf(nullptr)
     { }
 
@@ -193,13 +183,11 @@ namespace util {
       fd = other.fd;
       _opened = other._opened;
       _timeout_ms = other._timeout_ms;
-      _res = other._res;
       _recv_buf = other._recv_buf;
 
       other.fd = -1;
       other._opened = false;
       other._timeout_ms = 100;
-      other._res = nullptr;
       other._recv_buf = nullptr;
     }
 
@@ -244,8 +232,7 @@ namespace util {
         return;
       }
 
-      _set_res(res);
-      _connect();
+      _connect(res);
     }
 
     void ensure_opened() {
@@ -282,6 +269,9 @@ namespace util {
       size_t recv_len = ::recv(fd, buf, n, flags);
 
       try {
+        if (recv_len == 0) {
+          throw SocketException("socket closed");
+        }
         if (recv_len == -1) {
           throw SocketException("recv() failed");
         }
@@ -319,7 +309,6 @@ namespace util {
 
     ~Socket() {
       close();
-      _set_res(nullptr);
       if (_recv_buf != nullptr) {
         delete[] _recv_buf;
         _recv_buf = nullptr;

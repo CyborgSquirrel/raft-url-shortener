@@ -8,7 +8,6 @@ message MessageIn {
   oneof Content {
     RequestVoteIn request_vote = 1;
     AppendEntriesIn append_entries = 2;
-    ClientRequest client_request = 3;
   }
 }
 
@@ -16,7 +15,6 @@ message MessageOut {
   oneof Content {
     RequestVoteOut request_vote = 1;
     AppendEntriesOut append_entries = 2;
-    ClientResponse client_response = 3;
   }
 }
 

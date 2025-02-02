@@ -9,7 +9,6 @@
 #include <stdexcept>
 #include <sys/socket.h>
 #include <sys/types.h>
-#include <sstream>
 
 // CPP includes
 #include <chrono>
@@ -37,10 +36,11 @@ const int BACKLOG = 10;
 using unif = std::uniform_int_distribution<std::mt19937::result_type>;
 
 // Environment variables
-std::string PORT_STR;
+std::string NODE_PORT_STR;
+std::string API_PORT_STR;
 std::string DISCOVERY_PORT_STR;
 std::string DISCOVERY_IP = "discovery"; // TODO env var
-std::string URL_STORAGE = "helper_urls.txt";
+std::string URL_STORAGE = "/data/helper_urls.txt";
 
 // Random numbers
 thread_local std::random_device dev;
@@ -292,7 +292,7 @@ void broadcast_message(
 
     // Connect to node
     util::Socket sock;
-    sock.connect(node_ip, PORT_STR);
+    sock.connect(node_ip, NODE_PORT_STR);
 
     util::MessageWriter<proto::MessageIn> writer(sock);
     util::MessageReader<proto::MessageOut> reader(sock);
@@ -452,7 +452,7 @@ void leader_heartbeat_worker(
       // Ensure socket is opened
       if (!sock.opened())
       {
-        sock.connect(node_ip, PORT_STR);
+        sock.connect(node_ip, NODE_PORT_STR);
       }
 
       // Send the heartbeat
@@ -623,11 +623,10 @@ void handle_heartbeat(proto::MessageIn msg_in)
   // logger.info() << "Received update" << std::endl;
 }
 
-bool process_set_request(proto::MessageIn msg_in)
+bool process_set_request(proto::ClientRequest msg_in)
 { // Process set request as a leader
-  auto client_request = msg_in.client_request();
   // Append command to log
-  append_log_entry(client_request.command().c_str());
+  append_log_entry(msg_in.command().c_str());
   // Send Append Entries to followers
   proto::MessageIn msg_out;
   auto append_entries = msg_out.mutable_append_entries();
@@ -667,7 +666,7 @@ bool process_set_request(proto::MessageIn msg_in)
   if (success)
   { // Write to state machine
     std::ofstream fout(URL_STORAGE, std::ios::app);
-    fout << client_request.url() << " " << client_request.command() << std::endl;
+    fout << msg_in.url() << " " << msg_in.command() << std::endl;
     fout.close();
     // TODO: ^ lock file
     { // Commit entry
@@ -716,8 +715,7 @@ void client_worker(util::Socket sock)
         }
 
         writer.write(msg_out);
-      }
-      break;
+      } break;
       case proto::MessageIn::ContentCase::kAppendEntries:
       { // Handle append entries
         auto append_entries = msg_in.append_entries();
@@ -790,80 +788,11 @@ void client_worker(util::Socket sock)
           std::lock_guard<std::recursive_mutex> g(state_mx);
           raft_leader_id = append_entries.leader_id();
         }
-      }
-      break;
-      case proto::MessageIn::ContentCase::kClientRequest:
-      { // Handle client requests
-        auto client_request = msg_in.client_request();
-        if (client_request.command() == GET)
-        { // Handle get request
-          logger.info() << "Received get request, handling it :)" << std::endl;
-          bool found = false;
-          std::string result = get_short_url(client_request.url(), URL_STORAGE);
-          found = !result.empty();
-          proto::MessageOut msg_out;
-          auto response = msg_out.mutable_client_response();
-          if (found)
-          {
-            response->set_success(true);
-            response->set_result(result);
-            writer.write(msg_out);
-          }
-          else
-          {
-            response->set_success(false);
-            response->set_error("URL not found");
-            writer.write(msg_out);
-          }
-        }
-        else if (client_request.command() == SET)
-        { // Handle set request
-          {
-            std::lock_guard<std::recursive_mutex> g(state_mx);
-            {
-              if (raft_role != Role::Leader)
-              {
-                logger.info() << "I'm not a leader, can't process this request :(" << std::endl;
-                proto::MessageOut msg_out;
-                auto response = msg_out.mutable_client_response();
-                response->set_success(false);
-                response->set_error("Not a leader");
-                writer.write(msg_out);
-                return;
-              }
-              else
-              {
-                logger.info() << "Leader here, processing request" << std::endl;
-                bool result = process_set_request(msg_in);
-                proto::MessageOut msg_out;
-                auto response = msg_out.mutable_client_response();
-                response->set_success(false);
-                if (!result)
-                {
-                  response->set_error("Quorum not achieved");
-                }
-                writer.write(msg_out);
-                return;
-              }
-            }
-          }
-        }
-        else
-        {
-          logger.error() << "Unknown command: " << client_request.command() << std::endl;
-          // send error message back to client
-          auto client_response = proto::ClientResponse();
-          client_response.set_error("Unknown command");
-          client_response.set_success(false);
-          proto::MessageOut msg_out;
-        }
-      }
-      break;
+      } break;
       default:
       {
         logger.error() << "Unexpected message type: " << msg_in.Content_case() << std::endl;
-      }
-      break;
+      } break;
       }
     }
   }
@@ -875,7 +804,7 @@ void client_worker(util::Socket sock)
 
 void client_listener_worker()
 { // Listen on socket
-  logger.info() << "Setting up socket..." << std::endl;
+  logger.info() << "Setting up raft socket..." << std::endl;
 
   // getaddrinfo
   addrinfo hints, *res;
@@ -885,7 +814,7 @@ void client_listener_worker()
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_flags = AI_PASSIVE;
 
-  util::getaddrinfo("0.0.0.0", PORT_STR.c_str(), &hints, &res);
+  util::getaddrinfo("0.0.0.0", NODE_PORT_STR.c_str(), &hints, &res);
 
   // socket setup
   int server_sock_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
@@ -917,7 +846,7 @@ void client_listener_worker()
       char ipstr[INET_ADDRSTRLEN + 1];
       sockaddr_in *s = (sockaddr_in *)&client_addr;
       inet_ntop(client_addr.ss_family, &s->sin_addr, ipstr, sizeof ipstr);
-      logger.info() << "Incoming connection from '" << ipstr << "'..." << std::endl;
+      logger.info() << "Incoming Raft connection from '" << ipstr << "'..." << std::endl;
     }
 
     util::Socket sock;
@@ -925,6 +854,131 @@ void client_listener_worker()
 
     // handle connection in separate thread
     std::thread t(client_worker, std::move(sock));
+    t.detach();
+  }
+}
+
+void api_worker(util::Socket sock)
+{ // Handle API requests
+  try {
+    util::MessageReader<proto::ClientRequest> reader(sock);
+    util::MessageWriter<proto::ClientResponse> writer(sock);
+    while (true) {
+      proto::ClientRequest msg_in = reader.read();
+      if (msg_in.command() == GET)
+      { // Handle get request
+        logger.info() << "Received get request for '" << msg_in.url() << "', handling it :)" << std::endl;
+        bool found = false;
+        std::string result = get_short_url(msg_in.url(), URL_STORAGE);
+        found = !result.empty();
+        proto::ClientResponse msg_out;
+        if (found)
+        {
+          msg_out.set_success(true);
+          msg_out.set_result(result);
+        }
+        else
+        {
+          msg_out.set_success(false);
+          msg_out.set_error("URL not found");
+        }
+        writer.write(msg_out);
+      }
+      else if (msg_in.command() == SET)
+      { // Handle set request
+        {
+          std::lock_guard<std::recursive_mutex> g(state_mx);
+          {
+            if (raft_role != Role::Leader)
+            {
+              logger.info() << "I'm not a leader, can't process this request :(" << std::endl;
+              proto::ClientResponse msg_out;
+              msg_out.set_success(false);
+              msg_out.set_error("Not a leader");
+              writer.write(msg_out);
+            }
+            else
+            {
+              logger.info() << "Leader here, processing request" << std::endl;
+              bool result = process_set_request(msg_in);
+              proto::ClientResponse msg_out;
+              msg_out.set_success(false);
+              if (!result)
+              {
+                msg_out.set_error("Quorum not achieved");
+              }
+              writer.write(msg_out);
+            }
+          }
+        }
+      }
+      else
+      {
+        logger.error() << "Unknown command: " << msg_in.command() << std::endl;
+        // send error message back to client
+        proto::ClientResponse msg_out;
+        msg_out.set_error("Unknown command");
+        msg_out.set_success(false);
+        writer.write(msg_out);
+      }
+    }
+  } catch (const util::SocketException &ex) {
+    logger.error() << "SocketException: " << ex.what() << std::endl;
+  }
+}
+
+void api_listener_worker()
+{ // Listen on socket
+  logger.info() << "Setting up API..." << std::endl;
+
+  // getaddrinfo
+  addrinfo hints, *res;
+
+  std::memset(&hints, 0, sizeof hints);
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_PASSIVE;
+
+  util::getaddrinfo("0.0.0.0", API_PORT_STR.c_str(), &hints, &res);
+
+  // socket setup
+  int server_sock_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+  if (bind(server_sock_fd, res->ai_addr, res->ai_addrlen) != 0)
+  {
+    throw std::runtime_error(std::string("bind: ") + strerror(errno));
+  }
+
+  // don't reserve the address
+  {
+    int yes = 1;
+    if (setsockopt(server_sock_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) != 0)
+    {
+      throw std::runtime_error(std::string("setsockopt: ") + strerror(errno));
+    }
+  }
+
+  listen(server_sock_fd, BACKLOG);
+
+  // Listen for connections loop
+  while (true)
+  {
+    // logger.info() << "Waiting for connection..." << std::endl;
+    sockaddr_storage client_addr;
+    socklen_t client_addr_size = sizeof client_addr;
+    int client_sock_fd = accept(server_sock_fd, (sockaddr *)&client_addr, &client_addr_size);
+
+    { // Convert IP to string
+      char ipstr[INET_ADDRSTRLEN + 1];
+      sockaddr_in *s = (sockaddr_in *)&client_addr;
+      inet_ntop(client_addr.ss_family, &s->sin_addr, ipstr, sizeof ipstr);
+      logger.info() << "Incoming API connection from '" << ipstr << "'..." << std::endl;
+    }
+
+    util::Socket sock;
+    sock.set_fd(client_sock_fd);
+
+    // handle connection in separate thread
+    std::thread t(api_worker, std::move(sock));
     t.detach();
   }
 }
@@ -939,7 +993,8 @@ int main()
   std::cout << "Greetings, raft node speaking!" << std::endl;
 
   // Environment variables
-  PORT_STR = util::getenv("NODE_PORT");
+  NODE_PORT_STR = util::getenv("NODE_PORT");
+  API_PORT_STR = util::getenv("API_PORT");
   DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
 
   // Launch discovery thread
@@ -961,7 +1016,9 @@ int main()
   // Launch more threads
   std::thread raft_state_thread(raft_state_worker);
   std::thread client_listener_thread(client_listener_worker);
+  std::thread api_listener_thread(api_listener_worker);
 
+  api_listener_thread.join();
   client_listener_thread.join();
   raft_state_thread.join();
 
