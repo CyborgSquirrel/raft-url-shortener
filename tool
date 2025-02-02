@@ -88,7 +88,7 @@ ExecutablesBuild () {
 # Run on Docker
 
 DockerBuild () {
-  [ "$NO_DEPS" ] || {
+  [ "$DEPS" ] && {
     ExecutablesBuild
   }
 
@@ -98,6 +98,10 @@ DockerBuild () {
 }
 
 DockerKillall () {
+  [ "$SPARE" ] && {
+    return 0
+  }
+  
   local to_kill=$( docker ps --filter='label=cbdp' --format=json | jq -r .ID )
   [ -n "$to_kill" ] && {
     docker kill $to_kill
@@ -106,7 +110,7 @@ DockerKillall () {
 }
 
 DockerCompose () {
-  [ "$NO_DEPS" ] || {
+  [ "$DEPS" ] && {
     DockerBuild
   }
   DockerKillall
@@ -114,19 +118,30 @@ DockerCompose () {
 }
 
 Helper () {
-  [ "$NO_DEPS" ] || {
+  [ "$DEPS" ] && {
     DockerBuild
   }
   docker run -it --network cbdp_nodes --env-file ./vars.env cbdp_helper "$@"
 }
 
 Main () {
+  DEPS="1"
+  SPARE=""
+  
   # Parse general args
   while true; do
     case "$1" in
-      -n)
+      --deps)
         shift
-        NO_DEPS=1
+        DEPS=1
+      ;;
+      -n|--no-deps)
+        shift
+        DEPS=""
+      ;;
+      -s|--spare)
+        shift
+        SPARE=1
       ;;
       *)
         break
