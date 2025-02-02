@@ -40,7 +40,7 @@ std::string NODE_PORT_STR;
 std::string API_PORT_STR;
 std::string DISCOVERY_PORT_STR;
 std::string DISCOVERY_IP = "discovery"; // TODO env var
-std::string URL_STORAGE = "/data/helper_urls.txt";
+std::string URL_STORAGE = "helper_urls.txt";
 
 // Random numbers
 thread_local std::random_device dev;
@@ -84,7 +84,7 @@ u32 raft_term = 0;
 auto raft_role = Role::Follower;
 u32 raft_leader_id = 0;
 u32 raft_commit_index = 0;
-u32 acks = 1;
+u32 acks = 0;
 const u32 raft_nodes_no = 5;
 
 // Discovery service
@@ -402,20 +402,23 @@ void commit_listener_worker()
     {
       std::unique_lock<std::mutex> g(acks_mx);
       acks_cv.wait(g, [&]()
-                   { return acks > number_of_nodes / 2 + 1; });
-      acks = 1;
+                   { return acks >= number_of_nodes / 2 + 1; });
+      logger.info() << "Number of acks: " << acks << std::endl;
+      acks = 0;
     }
     logger.info() << "Received enough acks, commiting" << std::endl;
     // Commit to state machine
     // Write to URL_STORAGE
     {
       std::lock_guard<std::mutex> g(log_mx);
-      std::ofstream fout(URL_STORAGE, std::ios::app);
+      // std::ofstream fout(URL_STORAGE, std::ios::app);
       {
         std::lock_guard<std::mutex> g(commit_mx);
-        fout << get_log_entry(raft_commit_index).command << std::endl;
+        // fout << get_log_entry(raft_commit_index).command << std::endl;
+        raft_commit_index += 1;
       }
     }
+    logger.info() << "Committed to state machine" << std::endl;
   }
 }
 
@@ -438,7 +441,7 @@ void leader_heartbeat_worker(
   append_entries->set_term(my_raft_term);
   append_entries->set_prev_log_index(get_prev_log_index());
   append_entries->set_prev_log_term(get_prev_log_term());
-  // Initialize the
+  // Initialize the commit index
   {
     std::lock_guard<std::mutex> g(commit_mx);
     append_entries->set_leader_commit_index(raft_commit_index);
@@ -459,10 +462,8 @@ void leader_heartbeat_worker(
         std::lock_guard<std::mutex> g(commit_mx);
         append_entries->set_leader_commit_index(raft_commit_index);
         saved_commit_index = append_entries->leader_commit_index();
-        logger.info() << "Leader commit index: " << raft_commit_index << std::endl;
       }
       auto *entry = append_entries->add_entries();
-      logger.info() << "Appended the entry!!!" << std::endl;
       entry->set_index(get_prev_log_index() + 1);
       entry->set_term(get_log_entry(get_prev_log_index() + 1).term);
       entry->set_command(get_log_entry(get_prev_log_index() + 1).command);
@@ -470,6 +471,8 @@ void leader_heartbeat_worker(
         std::lock_guard<std::mutex> g(log_entry_mx);
         new_log_entry = false;
       }
+    } else {
+      append_entries->clear_entries();
     }
 
     // auto timeout = std::chrono::milliseconds(100);
@@ -978,6 +981,10 @@ void api_worker(util::Socket sock)
               logger.info() << "Leader here, processing request" << std::endl;
               // append to my log
               append_log_entry(msg_in.command(), msg_in.url());
+              {
+                std::lock_guard<std::mutex> g(acks_mx);
+                acks = 1;
+              }
               // signal log update to heartbeat worker
               {
                 std::lock_guard<std::mutex> g(log_entry_mx);
