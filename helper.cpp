@@ -86,6 +86,8 @@ void send_requests() {
         // Select command basedd on user input
         std::string input_url;
         int command_int;
+        std::string node_ip;
+        std::map<u32, std::string>::iterator nodes_it;
 
         std::cout << "Enter command: \n (1): get \n (2): set \n";
         std::cin >> command_int;
@@ -93,16 +95,11 @@ void send_requests() {
         std::cout << "Enter URL: ";
         std::cin >> input_url;
 
-        // Select random node to send request to
-        std::string node_ip;
         {
             std::lock_guard g(discovery::node_ips_mx);
             if (!discovery::node_ips.empty()) {
-                int random_index = std::rand() % discovery::node_ips.size();
-                auto it = discovery::node_ips.begin();
-                std::advance(it, random_index);
-
-                node_ip = it->second;
+                nodes_it = discovery::node_ips.begin();
+                node_ip = nodes_it->second;
             } else {
                 logger.info() << "No nodes available" << std::endl;
                 std::this_thread::sleep_for(1s);
@@ -110,35 +107,53 @@ void send_requests() {
             }
         }
 
-        // Connect to node
-        logger.info() << "Connecting to node " << node_ip << std::endl;
-        util::Socket sock;
-        sock.connect(node_ip, API_PORT_STR);
+        bool msg_success = false;
 
-        util::MessageWriter<proto::ClientRequest> writer(sock);
-        util::MessageReader<proto::ClientResponse> reader(sock);
+        while(!msg_success) {
+            
+            // Connect to node
+            logger.info() << "Connecting to node " << node_ip << std::endl;
+            util::Socket sock;
+            sock.connect(node_ip, API_PORT_STR);
 
-        auto msg_req = proto::ClientRequest();
-        msg_req.set_url(input_url);
-        if (command_int == 1) {
-            // GET command
-            msg_req.set_command(GET);
-        } else if (command_int == 2) {
-            // SET command
-            msg_req.set_command(SET);
-        } else {
-            logger.error() << "Something went wrong. Invalid command, try again." << std::endl;
-            continue;
-        }
-        
-        writer.write(msg_req);
+            util::MessageWriter<proto::ClientRequest> writer(sock);
+            util::MessageReader<proto::ClientResponse> reader(sock);
 
-        // Wait for response
-        proto::ClientResponse msg_resp = reader.read();
-        if (msg_resp.success()) {
-            logger.info() << "Received response: " << msg_resp.result() << std::endl;
-        } else {
-            logger.error() << "Request failed: " << msg_resp.error() << std::endl;
+            auto msg_req = proto::ClientRequest();
+            msg_req.set_url(input_url);
+
+            if (command_int == 1) {
+                // GET command
+                msg_req.set_command(GET);
+            } else if (command_int == 2) {
+                // SET command
+                msg_req.set_command(SET);
+            } else {
+                logger.error() << "Something went wrong. Invalid command, try again." << std::endl;
+                break;
+            }
+            
+            writer.write(msg_req);
+
+            // Wait for response
+            proto::ClientResponse msg_resp = reader.read();
+            if (msg_resp.success()) {
+                logger.info() << "Received response: " << msg_resp.result() << std::endl;
+                msg_success = true;
+            } else if (msg_resp.error() == "Not a leader"){
+                logger.info() << "Retrying requets to another node" << std::endl;
+                {
+                    std::lock_guard g(discovery::node_ips_mx);
+                    if (++nodes_it == discovery::node_ips.end()) {
+                        nodes_it = discovery::node_ips.begin();
+                    }
+                    logger.info() << "Trying node " << nodes_it->first << std::endl;
+                    node_ip = nodes_it->second;
+                }
+            } 
+            else {
+                logger.error() << "Request failed: " << msg_resp.error() << std::endl;
+            }
         }
 
         // Sleep for a while before sending another request
