@@ -32,7 +32,6 @@ using util::i32;
 using util::logger;
 using util::u32;
 
-thread_local int err;
 const int BACKLOG = 10;
 
 using unif = std::uniform_int_distribution<std::mt19937::result_type>;
@@ -41,11 +40,14 @@ using unif = std::uniform_int_distribution<std::mt19937::result_type>;
 std::string NODE_PORT_STR;
 std::string API_PORT_STR;
 std::string DISCOVERY_PORT_STR;
-std::string DISCOVERY_IP = "discovery"; // TODO env var
-std::string URL_STORAGE = "/data/helper_urls.txt";
+std::string DISCOVERY_IP;
+
 u32 HEARTBEAT_TIMEOUT_MS;
 u32 ELECTION_TIMEOUT_MIN_MS;
 u32 ELECTION_TIMEOUT_MAX_MS;
+
+std::string URL_STORAGE = "/data/helper_urls.txt";
+std::string PERSISTENCE_INDEX_PATH = "/data/persistence-index.txt";
 
 // Random numbers
 thread_local std::random_device dev;
@@ -74,13 +76,16 @@ struct CompareByAckNo {
 const char *GET = "get";
 const char *SET = "set";
 
-std::recursive_mutex state_mx; // use reentrant lock to not cause deadlock
-std::condition_variable_any state_cv; // use any to be compatible with reentrant lock
-
-u32 raft_term = 0;
-auto raft_role = Role::Follower;
-u32 raft_leader_id = 0;
 const u32 raft_nodes_no = 5;
+const u32 raft_majority = raft_nodes_no / 2 + 1;
+
+std::recursive_mutex state_mx; // use reentrant lock to not cause deadlock
+
+std::condition_variable_any my_term_cv; // notify()ed when my_term is updated
+u32 my_term = 0;
+
+auto my_role = Role::Follower;
+u32 my_leader_id = 0;
 
 // LogEntry
 struct LogEntry
@@ -102,7 +107,7 @@ i32 append_log_entry(const std::string &command, const std::string &url)
     std::lock_guard<std::mutex> g(my_log_mx);
     {
       std::lock_guard<std::recursive_mutex> g(state_mx);
-      log_entry.term = raft_term;
+      log_entry.term = my_term;
     }
     log_entry.command = url + " " + generate_short_url();
     my_log.push_back(log_entry);
@@ -119,9 +124,9 @@ namespace discovery
   const std::string ID_PATH = "/data/raft-id";
 
   // Node id
-  u32 node_id = 0;
-  std::mutex node_id_mx;
-  std::condition_variable node_id_cv;
+  u32 my_node_id = 0;
+  std::mutex my_node_id_mx;
+  std::condition_variable my_node_id_cv;
 
   // Node ips
   std::mutex node_ips_mx;
@@ -139,7 +144,7 @@ namespace discovery
     util::MessageReader<proto::DiscoveryResp> reader(sock);
 
     {
-      std::lock_guard g(node_id_mx);
+      std::lock_guard g(my_node_id_mx);
 
       // Recover id from file
       {
@@ -149,7 +154,7 @@ namespace discovery
         {
           logger.info() << "Recovering id..." << std::endl;
           node_register.ParseFromIstream(&fin);
-          node_id = node_register.id();
+          my_node_id = node_register.id();
         }
       }
 
@@ -160,7 +165,7 @@ namespace discovery
         proto::DiscoveryReq msg_req;
         {
           auto node_register = msg_req.mutable_node_register();
-          node_register->set_id(node_id);
+          node_register->set_id(my_node_id);
         }
         writer.write(msg_req);
 
@@ -180,7 +185,7 @@ namespace discovery
         }
 
         auto node_register = msg_resp.mutable_node_register();
-        node_id = node_register->id();
+        my_node_id = node_register->id();
 
         // Save id to file
         {
@@ -189,7 +194,7 @@ namespace discovery
         }
       }
 
-      node_id_cv.notify_all();
+      my_node_id_cv.notify_all();
     }
 
     // Subscribe to discovery
@@ -235,18 +240,18 @@ namespace discovery
 }
 
 // Vote casting
-std::mutex raft_voted_mx;
-bool raft_voted = false;
+std::mutex i_voted_mx;
+bool i_voted = false;
 
 // Returns true if the vote was successful, and false otherwise.
-bool try_cast_vote_for_term()
+bool try_grant_vote()
 {
-  std::lock_guard<std::mutex> g(raft_voted_mx);
-  if (raft_voted)
+  std::lock_guard<std::mutex> g(i_voted_mx);
+  if (i_voted)
   {
     return false;
   }
-  raft_voted = true;
+  i_voted = true;
   return true;
 }
 
@@ -260,22 +265,22 @@ enum class TermStatus
 TermStatus update_term(u32 term)
 {
   std::lock_guard<std::recursive_mutex> g(state_mx);
-  if (raft_term > term)
+  if (my_term > term)
   {
     return TermStatus::ImAhead;
   }
-  else if (raft_term < term)
+  else if (my_term < term)
   {
     {
-      std::lock_guard<std::mutex> g(raft_voted_mx);
-      raft_voted = false;
+      std::lock_guard<std::mutex> g(i_voted_mx);
+      i_voted = false;
     }
-    raft_leader_id = 0;
+    my_leader_id = 0;
     {
       std::lock_guard<std::recursive_mutex> g(state_mx);
-      raft_term = term;
+      my_term = term;
     }
-    state_cv.notify_all();
+    my_term_cv.notify_all();
     return TermStatus::ImBehind;
   }
   else
@@ -286,10 +291,10 @@ TermStatus update_term(u32 term)
 
 void request_vote_worker(
   u32 node_id,
-  u32 my_raft_term,
+  u32 worker_raft_term,
   u32 &votes,
-  std::mutex &votes_mx
-) {
+  std::mutex &votes_mx)
+{
   try {
     // Get IP of node
     std::string node_ip;
@@ -311,8 +316,8 @@ void request_vote_worker(
       auto msg = proto::MessageIn();
       {
         auto request_vote = msg.mutable_request_vote();
-        request_vote->set_candidate_id(discovery::node_id);
-        request_vote->set_term(my_raft_term);
+        request_vote->set_candidate_id(discovery::my_node_id);
+        request_vote->set_term(worker_raft_term);
       }
       writer.write(msg);
     }
@@ -328,7 +333,7 @@ void request_vote_worker(
 
           update_term(msg.request_vote().term());
 
-          if (my_raft_term < msg.request_vote().term())
+          if (worker_raft_term < msg.request_vote().term())
           { // I must have the highest term to be able to become a leader
             return;
           }
@@ -360,100 +365,119 @@ std::mutex acks_mx;
 std::set<std::pair<u32, i32>, CompareByAckNo> nodes_acks_set;
 std::map<u32, i32> nodes_acks_map;
 
-std::mutex raft_commit_index_mx;
-std::condition_variable raft_commit_index_cv;
-i32 raft_commit_index = 0;
-
-void update_raft_commit_index(i32 value)
+void update_node_ack(
+    u32 node_id,
+    i32 log_index)
 {
-  std::lock_guard<std::mutex> g(raft_commit_index_mx);
-  raft_commit_index = value;
-  raft_commit_index_cv.notify_all();
+  std::lock_guard<std::mutex> g(acks_mx);
+  if (log_index == nodes_acks_map[node_id])
+  {
+    return;
+  }
+
+  nodes_acks_set.erase({node_id, nodes_acks_map[node_id]});
+  nodes_acks_map[node_id] = log_index;
+  nodes_acks_set.insert({node_id, nodes_acks_map[node_id]});
+  acks_cv.notify_all();
+}
+
+std::mutex my_commit_index_mx;
+std::condition_variable my_commit_index_cv;
+i32 my_commit_index = 0;
+
+void update_my_commit_index(i32 commit_index)
+{
+  std::lock_guard<std::mutex> g(my_commit_index_mx);
+  my_commit_index = commit_index;
+  my_commit_index_cv.notify_all();
 }
 
 // Supervise ACKs from followers, and update raft_commit_index accordingly, once
 // enough nodes have issued an ACK.
 void acks_supervisor_worker(
-  u32 my_raft_term
-)
+  u32 worker_term)
 {
-  i32 raft_commit_index_local;
+  i32 worker_commit_index = 0;
   {
-    std::lock_guard<std::mutex> g(raft_commit_index_mx);
-    raft_commit_index_local = raft_commit_index;
+    std::lock_guard<std::mutex> g(my_commit_index_mx);
+    worker_commit_index = my_commit_index;
   }
 
   while (true)
   {
-    u32 majority = 0;
+    i32 new_commit_index = 0;
     {
-      std::lock_guard<std::mutex> g(discovery::node_ips_mx);
-      u32 number_of_nodes = discovery::node_ips.size();
-      majority = number_of_nodes / 2 + 1;
-    }
-
-    {
-      // TODO: This CV needs to be able to quit, in case the raft term is off.
       std::unique_lock<std::mutex> g(acks_mx);
-      acks_cv.wait(
-        g, 
-        [&]() {
-          auto it = nodes_acks_set.begin();
-          std::advance(it, majority - 1);
-          return it->second > raft_commit_index_local;
-        }
-      );
+      acks_cv.wait(g);
       
       auto it = nodes_acks_set.begin();
-      std::advance(it, majority - 1);
-      raft_commit_index_local = it->second;
+      std::advance(it, raft_majority - 1);
+      new_commit_index = it->second;
     }
+
+    if (new_commit_index > worker_commit_index)
+    {
+      worker_commit_index = new_commit_index;
+      update_my_commit_index(worker_commit_index);
+    }
+
+    logger.info() << "Received enough acks for " << worker_commit_index << " index."<< std::endl;
 
     { // Check if the term has changed, and this worker is no longer necessary
       std::lock_guard<std::recursive_mutex> g(state_mx);
-      if (raft_term != my_raft_term)
+      if (my_term != worker_term)
       {
         return;
       }
     }
 
-    logger.info() << "Received enough acks for " << raft_commit_index_local << " index."<< std::endl;
-
-    update_raft_commit_index(raft_commit_index_local);
   }
 }
 
-// Writes committed entries to persistent storage.
-void committer_worker()
+// Persists committed entries to long storage.
+void persistence_worker()
 {
-  // TODO: Need to restore this somehow, from somewhere, in case we crash...
-  i32 raft_commit_index_local = 0;
+  i32 persistence_index = 0;
+
+  // Restore persistence index (if necessary)
+  {
+    std::ifstream fin(PERSISTENCE_INDEX_PATH);
+    if (fin.good()) {
+      fin >> persistence_index;
+    }
+  }
 
   while (true)
   {
-    // Commit to state machine
-    // Write to URL_STORAGE
-    i32 new_raft_commit_index_local = 0;
+    // Wait for commit index to increase
+    i32 new_persistence_index = 0;
     {
-      std::unique_lock<std::mutex> g(raft_commit_index_mx);
-      raft_commit_index_cv.wait(g, [&](){ return raft_commit_index_local < raft_commit_index; });
-      new_raft_commit_index_local = raft_commit_index;
+      std::unique_lock<std::mutex> g(my_commit_index_mx);
+      my_commit_index_cv.wait(g, [&](){ return persistence_index < my_commit_index; });
+      new_persistence_index = my_commit_index;
     }
     
+    // Commit to state machine
+    // Write to URL_STORAGE
     {
       std::ofstream fout(URL_STORAGE, std::ios::app);
-      while (raft_commit_index_local < new_raft_commit_index_local)
+      while (persistence_index < new_persistence_index)
       {
         LogEntry log_entry;
         {
           std::lock_guard<std::mutex> g(my_log_mx);
-          log_entry = my_log[raft_commit_index_local];
+          log_entry = my_log[persistence_index];
         }
 
         fout << log_entry.command << std::endl;
         fout.flush();
 
-        raft_commit_index_local += 1;
+        persistence_index += 1;
+
+        {
+          std::ofstream fout(PERSISTENCE_INDEX_PATH);
+          fout << persistence_index;
+        }
       }
     }
     logger.info() << "Committed to state machine" << std::endl;
@@ -461,11 +485,11 @@ void committer_worker()
 }
 
 // This worker is responsible for:
+// - Replicating the leader's log to the follower.
 // - Reassuring the follower that leader is alive.
-// - Keeping the follower's log in sync with leader's.
-void leader_heartbeat_worker(
+void log_replication_worker(
     u32 node_id,
-    u32 my_raft_term)
+    u32 worker_term)
 {
   std::string node_ip;
 
@@ -481,12 +505,14 @@ void leader_heartbeat_worker(
     follower_log_index = my_log.size();
   }
 
+  bool prev_iter_error = false;
+
   while (true)
   {
     proto::MessageIn msg_in;
     auto append_entries_in = msg_in.mutable_append_entries();
-    append_entries_in->set_leader_id(discovery::node_id);
-    append_entries_in->set_term(my_raft_term);
+    append_entries_in->set_leader_id(discovery::my_node_id);
+    append_entries_in->set_term(worker_term);
     append_entries_in->set_prev_log_index(follower_log_index-1);
     
     // Wait for either:
@@ -494,9 +520,22 @@ void leader_heartbeat_worker(
     // - follower's log to become out of sync
     {
       std::unique_lock<std::mutex> g(my_log_mx);
-      my_log_cv.wait_for(g, heartbeat_timeout, [&]()
-                            { return follower_log_index < ((i32)my_log.size()); });
+      my_log_cv.wait_for(
+        g,
+        heartbeat_timeout,
+        [&]() {
+          return (
+            // NOTE: If there was an error on the previous iteration, we wait
+            // for the entire duration of the heartbeat, so that we don't hammer
+            // a potentially non-existing server with connection requests.
+            !prev_iter_error
+            && follower_log_index < ((i32)my_log.size())
+          );
+        }
+      );
 
+      prev_iter_error = false;
+      
       if (follower_log_index-1 < 0)
       {
         append_entries_in->set_prev_log_term(0);
@@ -519,13 +558,13 @@ void leader_heartbeat_worker(
     }
 
     { // Update commit_index
-      std::lock_guard<std::mutex> g(raft_commit_index_mx);
-      append_entries_in->set_leader_commit_index(raft_commit_index);
+      std::lock_guard<std::mutex> g(my_commit_index_mx);
+      append_entries_in->set_leader_commit_index(my_commit_index);
     }
 
     { // Check if the term has changed, and this worker is no longer necessary
       std::lock_guard<std::recursive_mutex> g(state_mx);
-      if (raft_term != my_raft_term)
+      if (my_term != worker_term)
       {
         return;
       }
@@ -573,18 +612,13 @@ void leader_heartbeat_worker(
       else
       {
         follower_log_index += append_entries_in->entries_size();
-        {
-          std::lock_guard<std::mutex> g(acks_mx);
-          nodes_acks_set.erase({node_id, nodes_acks_map[node_id]});
-          nodes_acks_map[node_id] = follower_log_index;
-          nodes_acks_set.insert({node_id, nodes_acks_map[node_id]});
-          acks_cv.notify_all();
-        } 
+        update_node_ack(node_id, follower_log_index);
       }
     }
     catch (const util::SocketException &ex)
     {
       logger.info() << "SocketException: " << ex.what() << std::endl;
+      prev_iter_error = true;
     }
   }
 }
@@ -596,33 +630,33 @@ bool received_update = false;
 
 void raft_state_worker()
 {
-  u32 my_raft_term;
+  u32 worker_term;
   {
     std::lock_guard<std::recursive_mutex> g(state_mx);
-    my_raft_term = raft_term;
+    worker_term = my_term;
   }
 
   while (true)
   {
-    switch (raft_role)
+    switch (my_role)
     {
     case Role::Leader:
     {
       { // Spawn ACK supervisor
-        std::thread t(acks_supervisor_worker, my_raft_term);
+        std::thread t(acks_supervisor_worker, worker_term);
         t.detach();
       }
       
-      { // Spawn heartbeat threads
+      { // Spawn log replication threads
         std::lock_guard<std::mutex> g(discovery::node_ips_mx);
         for (const auto &pair : discovery::node_ips)
         {
-          if (pair.first == discovery::node_id)
+          if (pair.first == discovery::my_node_id)
           {
             continue;
           }
 
-          std::thread t(leader_heartbeat_worker, pair.first, my_raft_term);
+          std::thread t(log_replication_worker, pair.first, worker_term);
           t.detach();
         }
       }
@@ -630,10 +664,13 @@ void raft_state_worker()
       // Wait for us to be demoted from leader
       {
         std::unique_lock<std::recursive_mutex> g(state_mx);
-        state_cv.wait(g, [&]()
-                      { return raft_term != my_raft_term; });
-        my_raft_term = raft_term;
-        raft_role = Role::Follower;
+        my_term_cv.wait(g, [&]()
+                      { return my_term != worker_term; });
+        worker_term = my_term;
+        my_role = Role::Follower;
+
+        // Wake up ACKs supervisor, so that it can shut itself down
+        acks_cv.notify_all();
       }
     } break;
     case Role::Follower:
@@ -657,14 +694,14 @@ void raft_state_worker()
       logger.info() << "Leader is unresponsive, time for an election!" << std::endl;
       {
         std::lock_guard<std::recursive_mutex> g(state_mx);
-        my_raft_term = raft_term;
+        worker_term = my_term;
       }
-      my_raft_term += 1;
-      update_term(my_raft_term);
+      worker_term += 1;
+      update_term(worker_term);
 
       {
         std::lock_guard<std::recursive_mutex> g(state_mx);
-        raft_role = Role::Candiate;
+        my_role = Role::Candiate;
       }
     } break;
     case Role::Candiate:
@@ -674,7 +711,7 @@ void raft_state_worker()
       // Vote for myself
       bool success = false;
       u32 votes = 0;
-      if (!try_cast_vote_for_term())
+      if (!try_grant_vote())
       {
         goto done;
       }
@@ -690,7 +727,7 @@ void raft_state_worker()
           std::lock_guard<std::mutex> g(discovery::node_ips_mx);
           for (const auto &pair : discovery::node_ips)
           {
-            if (pair.first == discovery::node_id)
+            if (pair.first == discovery::my_node_id)
             { // Don't ask myself to vote for myself
               continue;
             }
@@ -698,7 +735,7 @@ void raft_state_worker()
             std::thread t(
                 request_vote_worker,
                 pair.first,
-                my_raft_term,
+                worker_term,
                 std::ref(votes),
                 std::ref(votes_mx));
             threads.push_back(std::move(t));
@@ -712,7 +749,7 @@ void raft_state_worker()
       }
 
       // Check if I won the vote
-      if (votes >= raft_nodes_no/2 + 1)
+      if (votes >= raft_majority)
       {
         logger.info() << "I won the vote!" << std::endl;
         success = true;
@@ -722,9 +759,10 @@ void raft_state_worker()
         std::unique_lock<std::recursive_mutex> g(state_mx);
         if (success)
         {
-          raft_role = Role::Leader;
-          raft_leader_id = discovery::node_id;
+          my_role = Role::Leader;
+          my_leader_id = discovery::my_node_id;
 
+          std::lock_guard<std::mutex> g(acks_mx);
           for (const auto &pair : discovery::node_ips)
           {
             nodes_acks_map[pair.first] = 0;
@@ -733,9 +771,8 @@ void raft_state_worker()
         }
         else
         {
-          raft_role = Role::Follower;
+          my_role = Role::Follower;
         }
-        state_cv.notify_all();
       }
     } break;
     }
@@ -752,7 +789,7 @@ void handle_heartbeat(proto::MessageIn msg_in)
       auto append_entries = msg_in.append_entries();
       {
         std::unique_lock<std::recursive_mutex> g(state_mx);
-        raft_leader_id = append_entries.leader_id();
+        my_leader_id = append_entries.leader_id();
       }
     } break;
     default: {
@@ -797,13 +834,13 @@ void client_worker(util::Socket sock)
         else
         {
           handle_heartbeat(msg_in);
-          bool vote_granted = try_cast_vote_for_term();
+          bool vote_granted = try_grant_vote();
           request_vote_out->set_vote_granted(vote_granted);
         }
 
         {
           std::lock_guard<std::recursive_mutex> g(state_mx);
-          request_vote_out->set_term(raft_term);
+          request_vote_out->set_term(my_term);
         }
 
         logger.info() << "vote=" << request_vote_out->vote_granted() << " for id=" << request_vote_in.candidate_id() << std::endl;
@@ -828,7 +865,7 @@ void client_worker(util::Socket sock)
           // node who sent us this AppendEntries is the actual leader.
           handle_heartbeat(msg_in);
 
-          update_raft_commit_index(append_entries_in.leader_commit_index());
+          update_my_commit_index(append_entries_in.leader_commit_index());
 
           { // Log stuff
 
@@ -883,7 +920,7 @@ void client_worker(util::Socket sock)
 
         {
           std::lock_guard<std::recursive_mutex> g(state_mx);
-          append_entries_out->set_term(raft_term);
+          append_entries_out->set_term(my_term);
         }
 
         append_entries_out->set_success(success);
@@ -989,11 +1026,11 @@ void api_worker(util::Socket sock)
       }
       else if (msg_in.command() == SET)
       { // Handle set request
-        i32 log_entry_no;
+        i32 log_index;
         {
           std::lock_guard<std::recursive_mutex> g(state_mx);
           {
-            if (raft_role != Role::Leader)
+            if (my_role != Role::Leader)
             { // Not a leader, reject request
               logger.info() << "I'm not a leader, can't process this request :(" << std::endl;
               proto::ClientResponse msg_out;
@@ -1005,22 +1042,17 @@ void api_worker(util::Socket sock)
             { // Leader, append to log and notify heartbeat worker
               logger.info() << "Leader here, processing request" << std::endl;
               // append to my log
-              log_entry_no = append_log_entry(msg_in.command(), msg_in.url());
-              {
-                std::lock_guard<std::mutex> g(acks_mx);
-                nodes_acks_set.erase({discovery::node_id, nodes_acks_map[discovery::node_id]});
-                nodes_acks_map[discovery::node_id] = log_entry_no;
-                nodes_acks_set.insert({discovery::node_id, log_entry_no});
-              }
+              log_index = append_log_entry(msg_in.command(), msg_in.url());
+              update_node_ack(discovery::my_node_id, log_index);
             }
           }
         }
 
         // wait for commit
         {
-          std::unique_lock<std::mutex> g(raft_commit_index_mx);
-          raft_commit_index_cv.wait(g, [&]()
-                          { return raft_commit_index >= log_entry_no; });
+          std::unique_lock<std::mutex> g(my_commit_index_mx);
+          my_commit_index_cv.wait(g, [&]()
+                          { return my_commit_index >= log_index; });
         }
 
         logger.info() << "Request committed" << std::endl;
@@ -1121,6 +1153,7 @@ int main()
   NODE_PORT_STR = util::getenv("NODE_PORT");
   API_PORT_STR = util::getenv("API_PORT");
   DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
+  DISCOVERY_IP = util::getenv("DISCOVERY_IP");
 
   HEARTBEAT_TIMEOUT_MS = std::stoi(util::getenv("HEARTBEAT_TIMEOUT_MS"));
   ELECTION_TIMEOUT_MIN_MS = std::stoi(util::getenv("ELECTION_TIMEOUT_MIN_MS"));
@@ -1132,25 +1165,25 @@ int main()
   // Wait for us to be assigned a node_id
   logger.info() << "Waiting for node_id..." << std::endl;
   {
-    std::unique_lock<std::mutex> g(discovery::node_id_mx);
-    discovery::node_id_cv.wait(g, []()
-                               { return discovery::node_id != 0; });
+    std::unique_lock<std::mutex> g(discovery::my_node_id_mx);
+    discovery::my_node_id_cv.wait(g, []()
+                               { return discovery::my_node_id != 0; });
   }
 
   // PLS don't cause threading issues -_-
-  logger = util::Logger("node-" + std::to_string(discovery::node_id));
+  logger = util::Logger("node-" + std::to_string(discovery::my_node_id));
 
   // TODO: Create url_storage.txt file if it doesn't exist
 
   // Launch more threads
   std::thread raft_state_thread(raft_state_worker);
   std::thread client_listener_thread(client_listener_worker);
-  std::thread committer_thread(committer_worker);
+  std::thread persistence_thread(persistence_worker);
   std::thread api_listener_thread(api_listener_worker);
 
   api_listener_thread.join();
   client_listener_thread.join();
-  committer_thread.join();
+  persistence_thread.join();
   raft_state_thread.join();
 
   discovery_worker_thread.join();
