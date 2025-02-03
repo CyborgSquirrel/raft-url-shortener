@@ -47,6 +47,8 @@ u32 ELECTION_TIMEOUT_MIN_MS;
 u32 ELECTION_TIMEOUT_MAX_MS;
 
 std::string URL_STORAGE = "/data/helper_urls.txt";
+std::string LOG_STORAGE = "/data/log_file.txt";
+std::string COMMIT_IDX_STORAGE = "/data/commit_index.txt";
 std::string PERSISTENCE_INDEX_PATH = "/data/persistence-index.txt";
 
 // Random numbers
@@ -99,23 +101,109 @@ std::vector<LogEntry> my_log;
 std::mutex my_log_mx;
 std::condition_variable my_log_cv; // notifiy()ed, when log is updated, only for leader
 
+struct LogEntryHandler {
+  bool append_entry(LogEntry &entry, bool is_leader) {
+    std::lock_guard<std::mutex> g(my_log_mx);
+
+    // Commit to Log Storage
+    std::ofstream fout(LOG_STORAGE, std::ios::app);
+    if (!fout.good()) {
+      logger.error() << "Failed to open log file for writing" << std::endl;
+      return false;
+    }
+
+    fout << entry.term << " " << entry.command << std::endl;
+    my_log.push_back(entry);
+
+    // If leader, notify
+    if (is_leader) {
+      my_log_cv.notify_all();
+    } else {
+      logger.info() << "my_log.size()=" << my_log.size() << std::endl;
+    }
+
+    logger.info() << "Appended log entry: " << entry.term << " " << entry.command << std::endl;
+
+    return true;
+  }
+
+  std::vector<LogEntry> get_entries() {
+    std::lock_guard<std::mutex> g(my_log_mx);
+    
+    std::ifstream fin(LOG_STORAGE);
+    if (!fin.good()) {
+      logger.error() << "Failed to open log file for reading" << std::endl;
+      return {};
+    }
+
+    std::vector<LogEntry> entries;
+    LogEntry log_entry;
+    while (fin >> log_entry.term >> log_entry.command) {
+      entries.push_back(log_entry);
+    }
+
+    return entries;
+  }
+};
+
+LogEntryHandler log_handler;
+
 i32 append_log_entry(const std::string &command, const std::string &url)
 { // Create entry as a leader
   LogEntry log_entry;
   i32 index;
   {
-    std::lock_guard<std::mutex> g(my_log_mx);
-    {
-      std::lock_guard<std::recursive_mutex> g(state_mx);
-      log_entry.term = my_term;
-    }
-    log_entry.command = url + " " + generate_short_url();
-    my_log.push_back(log_entry);
-    index = my_log.size() - 1;
-    my_log_cv.notify_all();
+    std::lock_guard<std::recursive_mutex> g(state_mx);
+    log_entry.term = my_term;
   }
+  log_entry.command = url + " " + generate_short_url();
+  
+  if (!log_handler.append_entry(log_entry, true)) {
+    logger.error() << "Failed to append log entry: " << log_entry.command << std::endl;
+    return -1;
+  }
+  index = my_log.size() - 1;
+
   logger.info() << "Appended log entry: " << index << " " << log_entry.term << " " << log_entry.command << std::endl;
   return index;
+}
+
+std::mutex my_commit_index_mx;
+std::condition_variable my_commit_index_cv;
+i32 my_commit_index;
+
+void update_my_commit_index(i32 commit_index)
+{
+  std::lock_guard<std::mutex> g(my_commit_index_mx);
+
+  std::ofstream fout(COMMIT_IDX_STORAGE, std::ios::trunc);
+  if (!fout.good()) {
+    logger.error() << "Failed to open commit index file for writing" << std::endl;
+    return;
+  }
+
+  // Backup commit index
+  fout << commit_index;
+  
+  // Update internal state
+  my_commit_index = commit_index;
+  
+  my_commit_index_cv.notify_all();
+}
+
+i32 get_my_commit_index() {
+  std::lock_guard<std::mutex> g(my_commit_index_mx);
+  
+  std::ifstream fin(COMMIT_IDX_STORAGE);
+  if (!fin.good()) {
+    logger.error() << "Failed to open commit index file for reading" << std::endl;
+    return -1;
+  }
+
+  i32 commit_index;
+  fin >> commit_index;
+
+  return commit_index;
 }
 
 // Discovery service
@@ -379,17 +467,6 @@ void update_node_ack(
   nodes_acks_map[node_id] = log_index;
   nodes_acks_set.insert({node_id, nodes_acks_map[node_id]});
   acks_cv.notify_all();
-}
-
-std::mutex my_commit_index_mx;
-std::condition_variable my_commit_index_cv;
-i32 my_commit_index = 0;
-
-void update_my_commit_index(i32 commit_index)
-{
-  std::lock_guard<std::mutex> g(my_commit_index_mx);
-  my_commit_index = commit_index;
-  my_commit_index_cv.notify_all();
 }
 
 // Supervise ACKs from followers, and update raft_commit_index accordingly, once
@@ -897,22 +974,18 @@ void client_worker(util::Socket sock)
               logger.info() << "Popped log entry: " << my_log.back().command << std::endl;
               my_log.pop_back();
             }
-
-            // Append new entries to log
-            for (const auto &proto_entry : append_entries_in.entries())
-            {
-              LogEntry log_entry;
-              log_entry.term = proto_entry.term();
-              log_entry.command = proto_entry.command();
-
-              my_log.push_back(log_entry);
-              logger.info() << "Appended log entry: " << log_entry.command << std::endl;
-            }
-
-            logger.info() << "my_log.size()=" << my_log.size() << std::endl;
-
-            // NOTE: No need to my_log_cv.notify_all() here.
           }
+
+          // Append new entries to log
+          for (const auto &proto_entry : append_entries_in.entries())
+          {
+            LogEntry log_entry;
+            log_entry.term = proto_entry.term();
+            log_entry.command = proto_entry.command();
+
+            success = log_handler.append_entry(log_entry, false);
+          }
+
           success = true;
         }
 
@@ -1154,6 +1227,12 @@ int main()
   API_PORT_STR = util::getenv("API_PORT");
   DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
   DISCOVERY_IP = util::getenv("DISCOVERY_IP");
+
+  // Initialize the log
+  my_log = log_handler.get_entries();
+
+  // Get commit index
+  my_commit_index = get_my_commit_index();
 
   HEARTBEAT_TIMEOUT_MS = std::stoi(util::getenv("HEARTBEAT_TIMEOUT_MS"));
   ELECTION_TIMEOUT_MIN_MS = std::stoi(util::getenv("ELECTION_TIMEOUT_MIN_MS"));

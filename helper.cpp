@@ -114,7 +114,6 @@ void send_requests() {
         while(!msg_success) {
             
             // Connect to node
-            logger.info() << "Connecting to node " << node_ip << std::endl;
             util::Socket sock;
             sock.connect(node_ip, API_PORT_STR);
 
@@ -143,23 +142,23 @@ void send_requests() {
                 logger.info() << "Received response: " << msg_resp.result() << std::endl;
                 msg_success = true;
             } else if (msg_resp.error() == "Not a leader"){
-                logger.info() << "Retrying requets to another node" << std::endl;
                 {
+                    // Get next node
                     std::lock_guard g(discovery::node_ips_mx);
                     if (++nodes_it == discovery::node_ips.end()) {
                         nodes_it = discovery::node_ips.begin();
                     }
-                    logger.info() << "Trying node " << nodes_it->first << std::endl;
                     node_ip = nodes_it->second;
                 }
             } 
             else {
-                logger.error() << "Request failed: " << msg_resp.error() << std::endl;
+                logger.error() << "Request failed: " << msg_resp.error() << " Try again." << std::endl;
+                break;
             }
         }
 
         // Sleep for a while before sending another request
-        std::this_thread::sleep_for(2s);
+        std::this_thread::sleep_for(1s);
 
     }
 }
