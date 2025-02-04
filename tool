@@ -27,6 +27,10 @@ _DockerCompose () {
   return "$?"
 }
 
+_NodeIds () {
+  docker ps --filter=ancestor=cbdp_node "$@" --format=json | jq -r .ID
+}
+
 # Builder
 
 BuilderBuild () {
@@ -109,6 +113,30 @@ DockerKillall () {
   docker container prune -f --filter label=cbdp
 }
 
+DockerExecNode () {
+  while true; do
+    case "$1" in
+      -n|--node)
+        shift;
+        node="$1"; shift
+      ;;
+      *)
+        break
+      ;;
+    esac
+  done
+  
+  for node_id in $( _NodeIds "--filter=name=$node" | head -n 1 ); do
+    docker exec "$node_id" "$@"
+  done
+}
+
+DockerExecNodes () {
+  for node_id in $( _NodeIds ); do
+    docker exec "$node_id" "$@"
+  done
+}
+
 DockerCompose () {
   [ "$DEPS" ] && {
     DockerBuild
@@ -176,6 +204,13 @@ Main () {
     ;;
     docker-killall)
       DockerKillall "$@"
+    ;;
+
+    docker-exec-node)
+      DockerExecNode "$@"
+    ;;
+    docker-exec-nodes)
+      DockerExecNodes "$@"
     ;;
 
     docker-compose)

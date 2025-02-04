@@ -98,12 +98,18 @@ struct LogEntry
 
 // Log
 std::vector<LogEntry> my_log;
-std::mutex my_log_mx;
-std::condition_variable my_log_cv; // notifiy()ed, when log is updated, only for leader
+std::recursive_mutex my_log_mx;
+std::condition_variable_any my_log_cv; // notifiy()ed, when log is updated, only for leader
+
+i32 my_log_index()
+{
+  std::lock_guard<std::recursive_mutex> g(my_log_mx);
+  return ((i32)my_log.size()) - 1;
+}
 
 struct LogEntryHandler {
   bool append_entry(LogEntry &entry, bool is_leader) {
-    std::lock_guard<std::mutex> g(my_log_mx);
+    std::lock_guard<std::recursive_mutex> g(my_log_mx);
 
     // Commit to Log Storage
     std::ofstream fout(LOG_STORAGE, std::ios::app);
@@ -128,7 +134,7 @@ struct LogEntryHandler {
   }
 
   std::vector<LogEntry> get_entries() {
-    std::lock_guard<std::mutex> g(my_log_mx);
+    std::lock_guard<std::recursive_mutex> g(my_log_mx);
     
     std::ifstream fin(LOG_STORAGE);
     if (!fin.good()) {
@@ -191,7 +197,8 @@ void update_my_commit_index(i32 commit_index)
   my_commit_index_cv.notify_all();
 }
 
-i32 get_my_commit_index() {
+i32 get_my_commit_index()
+{
   std::lock_guard<std::mutex> g(my_commit_index_mx);
   
   std::ifstream fin(COMMIT_IDX_STORAGE);
@@ -474,7 +481,7 @@ void update_node_ack(
 void acks_supervisor_worker(
   u32 worker_term)
 {
-  i32 worker_commit_index = 0;
+  i32 worker_commit_index = -1;
   {
     std::lock_guard<std::mutex> g(my_commit_index_mx);
     worker_commit_index = my_commit_index;
@@ -482,7 +489,7 @@ void acks_supervisor_worker(
 
   while (true)
   {
-    i32 new_commit_index = 0;
+    i32 new_commit_index = -1;
     {
       std::unique_lock<std::mutex> g(acks_mx);
       acks_cv.wait(g);
@@ -514,10 +521,9 @@ void acks_supervisor_worker(
 // Persists committed entries to long storage.
 void persistence_worker()
 {
-  i32 persistence_index = 0;
+  i32 persistence_index = -1;
 
-  // Restore persistence index (if necessary)
-  {
+  { // Restore persistence index (if necessary)
     std::ifstream fin(PERSISTENCE_INDEX_PATH);
     if (fin.good()) {
       fin >> persistence_index;
@@ -527,7 +533,7 @@ void persistence_worker()
   while (true)
   {
     // Wait for commit index to increase
-    i32 new_persistence_index = 0;
+    i32 new_persistence_index = -1;
     {
       std::unique_lock<std::mutex> g(my_commit_index_mx);
       my_commit_index_cv.wait(g, [&](){ return persistence_index < my_commit_index; });
@@ -538,16 +544,19 @@ void persistence_worker()
     // Write to URL_STORAGE
     {
       std::ofstream fout(URL_STORAGE, std::ios::app);
-      while (persistence_index < new_persistence_index)
+      while (persistence_index <= new_persistence_index)
       {
-        LogEntry log_entry;
+        if (persistence_index >= 0)
         {
-          std::lock_guard<std::mutex> g(my_log_mx);
-          log_entry = my_log[persistence_index];
-        }
+          LogEntry log_entry;
+          {
+            std::lock_guard<std::recursive_mutex> g(my_log_mx);
+            log_entry = my_log[persistence_index];
+          }
 
-        fout << log_entry.command << std::endl;
-        fout.flush();
+          fout << log_entry.command << std::endl;
+          fout.flush();
+        }
 
         persistence_index += 1;
 
@@ -576,10 +585,10 @@ void log_replication_worker(
 
   auto heartbeat_timeout = std::chrono::milliseconds(HEARTBEAT_TIMEOUT_MS);
 
-  i32 follower_log_index = 0;
+  i32 follower_next_log_index = 0;
   {
-    std::lock_guard<std::mutex> g(my_log_mx);
-    follower_log_index = my_log.size();
+    std::lock_guard<std::recursive_mutex> g(my_log_mx);
+    follower_next_log_index = my_log.size();
   }
 
   bool prev_iter_error = false;
@@ -590,13 +599,13 @@ void log_replication_worker(
     auto append_entries_in = msg_in.mutable_append_entries();
     append_entries_in->set_leader_id(discovery::my_node_id);
     append_entries_in->set_term(worker_term);
-    append_entries_in->set_prev_log_index(follower_log_index-1);
+    append_entries_in->set_prev_log_index(follower_next_log_index-1);
     
     // Wait for either:
     // - heartbeat timeout to run out, or
     // - follower's log to become out of sync
     {
-      std::unique_lock<std::mutex> g(my_log_mx);
+      std::unique_lock<std::recursive_mutex> g(my_log_mx);
       my_log_cv.wait_for(
         g,
         heartbeat_timeout,
@@ -606,27 +615,27 @@ void log_replication_worker(
             // for the entire duration of the heartbeat, so that we don't hammer
             // a potentially non-existing server with connection requests.
             !prev_iter_error
-            && follower_log_index < ((i32)my_log.size())
+            && follower_next_log_index <= my_log_index()
           );
         }
       );
 
       prev_iter_error = false;
       
-      if (follower_log_index-1 < 0)
+      if (follower_next_log_index-1 < 0)
       {
         append_entries_in->set_prev_log_term(0);
       }
       else
       {
-        append_entries_in->set_prev_log_term(my_log[follower_log_index-1].term);
+        append_entries_in->set_prev_log_term(my_log[follower_next_log_index-1].term);
       }
 
-      if (follower_log_index < ((i32)my_log.size()))
+      if (follower_next_log_index <= my_log_index())
       { // Follower's log is *out of sync*, send actual entries.
         auto entry = append_entries_in->add_entries();
-        entry->set_command(my_log[follower_log_index].command);
-        entry->set_term(my_log[follower_log_index].term);
+        entry->set_command(my_log[follower_next_log_index].command);
+        entry->set_term(my_log[follower_next_log_index].term);
       }
       else
       { // Follower's log is *in sync*, send heartbeat.
@@ -679,17 +688,20 @@ void log_replication_worker(
       logger.info() << "AppendEntries.success=" << append_entries_out.success() << std::endl;
       if (!append_entries_out.success())
       {
-        follower_log_index -= 1;
-        if (follower_log_index < 0)
+        follower_next_log_index -= 1;
+        if (follower_next_log_index < 0)
         { // Just in case...
-          follower_log_index = 0;
+          follower_next_log_index = 0;
           logger.error() << "Follower log index fell below 0" << std::endl;
         }
       }
       else
       {
-        follower_log_index += append_entries_in->entries_size();
-        update_node_ack(node_id, follower_log_index);
+        follower_next_log_index += append_entries_in->entries_size();
+        if (append_entries_out.term() == worker_term)
+        { // We can only start committing logs, once follower reaches our term
+          update_node_ack(node_id, follower_next_log_index-1);
+        }
       }
     }
     catch (const util::SocketException &ex)
@@ -746,8 +758,16 @@ void raft_state_worker()
         worker_term = my_term;
         my_role = Role::Follower;
 
-        // Wake up ACKs supervisor, so that it can shut itself down
-        acks_cv.notify_all();
+        {
+          std::lock_guard<std::mutex> g(acks_mx);
+
+          // Clear out acks-related stuff
+          nodes_acks_map.clear();
+          nodes_acks_set.clear();
+
+          // Wake up ACKs supervisor, so that it can shut itself down
+          acks_cv.notify_all();
+        }
       }
     } break;
     case Role::Follower:
@@ -842,8 +862,8 @@ void raft_state_worker()
           std::lock_guard<std::mutex> g(acks_mx);
           for (const auto &pair : discovery::node_ips)
           {
-            nodes_acks_map[pair.first] = 0;
-            nodes_acks_set.insert({pair.first, 0});
+            nodes_acks_map[pair.first] = -1;
+            nodes_acks_set.insert({pair.first, -1});
           }
         }
         else
@@ -942,12 +962,10 @@ void client_worker(util::Socket sock)
           // node who sent us this AppendEntries is the actual leader.
           handle_heartbeat(msg_in);
 
-          update_my_commit_index(append_entries_in.leader_commit_index());
-
           { // Log stuff
 
             // Check my log matches leader's
-            std::unique_lock<std::mutex> g(my_log_mx);
+            std::unique_lock<std::recursive_mutex> g(my_log_mx);
             if (((i32)my_log.size()) <= append_entries_in.prev_log_index())
             { // Log is too short, request log fix
               logger.info() << "My log is shorter than leader's." << std::endl;
@@ -969,11 +987,16 @@ void client_worker(util::Socket sock)
             // Make my log consistent with leader's
 
             // Pop log entries up to prev_log_index
-            while (((i32)my_log.size()) > append_entries_in.prev_log_index()+1)
+            while (my_log_index() > append_entries_in.prev_log_index())
             {
               logger.info() << "Popped log entry: " << my_log.back().command << std::endl;
               my_log.pop_back();
             }
+
+            update_my_commit_index(std::min(
+              my_log_index(),
+              append_entries_in.leader_commit_index()
+            ));
           }
 
           // Append new entries to log
