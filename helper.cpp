@@ -82,6 +82,17 @@ namespace discovery {
     }
 }
 
+std::string pick_random_node() {
+    std::lock_guard g(discovery::node_ips_mx);
+    if (discovery::node_ips.empty()) {
+        return "";
+    }
+
+    auto it = discovery::node_ips.begin();
+    std::advance(it, std::rand() % discovery::node_ips.size());
+    return it->second;
+}
+
 // Helper service
 void send_requests() {
     while (true) {
@@ -91,7 +102,7 @@ void send_requests() {
         // Select command basedd on user input
         std::string input_url;
         int command_int;
-        std::string node_ip;
+        std::string node_ip = pick_random_node();
         std::map<u32, std::string>::iterator nodes_it;
 
         std::cout << "Enter command: \n (1): get \n (2): set \n";
@@ -100,15 +111,18 @@ void send_requests() {
         std::cout << "Enter URL: ";
         std::cin >> input_url;
 
-        {
-            std::lock_guard g(discovery::node_ips_mx);
-            if (!discovery::node_ips.empty()) {
-                nodes_it = discovery::node_ips.begin();
-                node_ip = nodes_it->second;
-            } else {
-                logger.info() << "No nodes available" << std::endl;
-                std::this_thread::sleep_for(1s);
-                continue;
+        // SET command, then helper will try every node until it finds the leader
+        if (command_int == 2) {
+            {
+                std::lock_guard g(discovery::node_ips_mx);
+                if (!discovery::node_ips.empty()) {
+                    nodes_it = discovery::node_ips.begin();
+                    node_ip = nodes_it->second;
+                } else {
+                    logger.info() << "No nodes available" << std::endl;
+                    std::this_thread::sleep_for(1s);
+                    continue;
+                }
             }
         }
 
