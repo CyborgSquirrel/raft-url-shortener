@@ -22,7 +22,9 @@ using util::logger;
 // Environment variables
 std::string API_PORT_STR;
 std::string DISCOVERY_PORT_STR;
-std::string DISCOVERY_IP = "discovery"; // TODO env var
+std::string DISCOVERY_IP;
+
+u32 SOCK_CONNECT_TIMEOUT_MS;
 
 // Commands
 const char *GET = "get";
@@ -39,6 +41,7 @@ namespace discovery {
         logger.info() << "Connecting to discovery..." << std::endl;
 
         util::Socket sock;
+        sock.set_connect_timeout_ms(SOCK_CONNECT_TIMEOUT_MS);
         sock.connect(DISCOVERY_IP, DISCOVERY_PORT_STR);
 
         util::MessageWriter<proto::DiscoveryReq> writer(sock);
@@ -171,6 +174,9 @@ int main() {
     // Environment variables
     API_PORT_STR = util::getenv("API_PORT");
     DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
+    DISCOVERY_IP = util::getenv("DISCOVERY_IP");
+
+    SOCK_CONNECT_TIMEOUT_MS = std::stoi(util::getenv("SOCK_CONNECT_TIMEOUT_MS"));
 
     // Launch discovery thread
     std::thread discovery_worker_thread(discovery::worker);

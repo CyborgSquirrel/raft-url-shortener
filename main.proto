@@ -66,6 +66,7 @@ message DiscoveryResp {
 
 message NodeRegisterReq {
   uint32 id = 1;
+  string ip_override = 2;
 }
 
 message NodeRegisterResp {

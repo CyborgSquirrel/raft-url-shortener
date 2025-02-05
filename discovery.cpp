@@ -25,7 +25,7 @@ using util::logger;
 
 std::mutex barrier_mx;
 std::condition_variable barrier_cv;
-util::i32 barrier = 5;
+util::i32 barrier;
 
 std::mutex nodesIPs_mx;
 std::condition_variable nodesIPs_cv;
@@ -50,6 +50,12 @@ void client_worker(util::Socket sock, std::string ip) {
       switch (msg_req.Content_case()) {
         case proto::DiscoveryReq::kNodeRegister: {
           auto node_register = msg_req.node_register();
+
+          // NOTE: This is kinda sorta hacky, but what can you do -_-.
+          if (!node_register.ip_override().empty())
+          {
+            ip = node_register.ip_override();
+          }
 
           uint32_t node_id = node_register.id();
 
@@ -153,6 +159,7 @@ int main() {
 
   // Environment variables
   std::string port_str = util::getenv("DISCOVERY_PORT");
+  barrier = std::atoi(util::getenv("NODES_NO").c_str());
 
   logger.info() << "Setting up socket..." << std::endl;
 

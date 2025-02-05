@@ -37,14 +37,18 @@ const int BACKLOG = 10;
 using unif = std::uniform_int_distribution<std::mt19937::result_type>;
 
 // Environment variables
+std::string NODE_IP_OVERRIDE = "";
 std::string NODE_PORT_STR;
 std::string API_PORT_STR;
-std::string DISCOVERY_PORT_STR;
+
 std::string DISCOVERY_IP;
+std::string DISCOVERY_PORT_STR;
 
 u32 HEARTBEAT_TIMEOUT_MS;
 u32 ELECTION_TIMEOUT_MIN_MS;
 u32 ELECTION_TIMEOUT_MAX_MS;
+
+u32 SOCK_CONNECT_TIMEOUT_MS;
 
 std::string URL_STORAGE = "/data/helper_urls.txt";
 std::string LOG_STORAGE = "/data/log_file.txt";
@@ -78,8 +82,15 @@ struct CompareByAckNo {
 const char *GET = "get";
 const char *SET = "set";
 
-const u32 raft_nodes_no = 5;
-const u32 raft_majority = raft_nodes_no / 2 + 1;
+// Nodes number
+u32 raft_nodes_no;
+u32 raft_majority;
+
+void set_raft_nodes_no(u32 no)
+{
+  raft_nodes_no = no;
+  raft_majority = no / 2 + 1;
+}
 
 std::recursive_mutex state_mx; // use reentrant lock to not cause deadlock
 
@@ -233,6 +244,7 @@ namespace discovery
     logger.info() << "Connecting to discovery..." << std::endl;
 
     util::Socket sock;
+    sock.set_connect_timeout_ms(SOCK_CONNECT_TIMEOUT_MS);
     sock.connect(DISCOVERY_IP, DISCOVERY_PORT_STR);
 
     util::MessageWriter<proto::DiscoveryReq> writer(sock);
@@ -261,6 +273,7 @@ namespace discovery
         {
           auto node_register = msg_req.mutable_node_register();
           node_register->set_id(my_node_id);
+          node_register->set_ip_override(NODE_IP_OVERRIDE);
         }
         writer.write(msg_req);
 
@@ -400,6 +413,7 @@ void request_vote_worker(
   
     // Connect to node
     util::Socket sock;
+    sock.set_connect_timeout_ms(SOCK_CONNECT_TIMEOUT_MS);
     sock.connect(node_ip, NODE_PORT_STR);
 
     util::MessageWriter<proto::MessageIn> writer(sock);
@@ -580,6 +594,7 @@ void log_replication_worker(
   std::string node_ip;
 
   util::Socket sock;
+  sock.set_connect_timeout_ms(SOCK_CONNECT_TIMEOUT_MS);
   util::MessageWriter<proto::MessageIn> writer(sock);
   util::MessageReader<proto::MessageOut> reader(sock);
 
@@ -1246,10 +1261,22 @@ int main()
   std::cout << "Greetings, raft node speaking!" << std::endl;
 
   // Environment variables
+  set_raft_nodes_no(std::atoi(util::getenv("NODES_NO").c_str()));
+  
+  try
+  {
+    NODE_IP_OVERRIDE = util::getenv("NODE_IP_OVERRIDE");
+  }
+  catch (const std::runtime_error &ex)
+  {
+    // do nothing
+  }
+
   NODE_PORT_STR = util::getenv("NODE_PORT");
   API_PORT_STR = util::getenv("API_PORT");
-  DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
+
   DISCOVERY_IP = util::getenv("DISCOVERY_IP");
+  DISCOVERY_PORT_STR = util::getenv("DISCOVERY_PORT");
 
   // Initialize the log
   my_log = log_handler.get_entries();
@@ -1260,6 +1287,8 @@ int main()
   HEARTBEAT_TIMEOUT_MS = std::stoi(util::getenv("HEARTBEAT_TIMEOUT_MS"));
   ELECTION_TIMEOUT_MIN_MS = std::stoi(util::getenv("ELECTION_TIMEOUT_MIN_MS"));
   ELECTION_TIMEOUT_MAX_MS = std::stoi(util::getenv("ELECTION_TIMEOUT_MAX_MS"));
+  
+  SOCK_CONNECT_TIMEOUT_MS = std::stoi(util::getenv("SOCK_CONNECT_TIMEOUT_MS"));
 
   // Launch discovery thread
   std::thread discovery_worker_thread(discovery::worker);

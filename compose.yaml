@@ -20,6 +20,8 @@ services:
       discovery:
         condition: service_started
     env_file: "vars.env"
+    environment:
+      DISCOVERY_IP: discovery
     volumes:
       - /data
 networks:

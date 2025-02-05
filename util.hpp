@@ -89,7 +89,7 @@ namespace util {
   private:
     int fd;
     bool _opened;
-    u32 _timeout_ms;
+    u32 _connect_timeout_ms;
 
     char *_recv_buf; // lazily-initialized, use recv_buf()
 
@@ -129,7 +129,7 @@ namespace util {
             throw SocketException(std::string("connect: ") + strerror(errno));
           }
 
-          auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(_timeout_ms);
+          auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(_connect_timeout_ms);
 
           while (true) {
             auto now = std::chrono::steady_clock::now();
@@ -175,24 +175,28 @@ namespace util {
     Socket()
       : fd(-1)
       , _opened(false)
-      , _timeout_ms(100)
+      , _connect_timeout_ms(1000)
       , _recv_buf(nullptr)
     { }
 
     Socket(Socket &&other) {
       fd = other.fd;
       _opened = other._opened;
-      _timeout_ms = other._timeout_ms;
+      _connect_timeout_ms = other._connect_timeout_ms;
       _recv_buf = other._recv_buf;
 
       other.fd = -1;
       other._opened = false;
-      other._timeout_ms = 100;
+      other._connect_timeout_ms = 100;
       other._recv_buf = nullptr;
     }
 
     bool opened() {
       return _opened;
+    }
+
+    void set_connect_timeout_ms(u32 connect_timeout_ms) {
+      _connect_timeout_ms = connect_timeout_ms;
     }
 
     void set_fd(int fd) {
