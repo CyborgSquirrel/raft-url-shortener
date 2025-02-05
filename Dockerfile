@@ -24,7 +24,7 @@ COPY target/node .
 COPY log_file.txt /data/log_file.txt
 COPY helper_urls.txt /data/helper_urls.txt
 RUN mkdir -p /data
-CMD sleep 0.1 && ip addr && nc -zv "$DISCOVERY_IP" "$TCP_PING_PORT" && ./node && sleep infinity
+CMD sleep 0.1 && ip addr && nc -zv "$DISCOVERY_IP" "$TCP_PING_PORT" && sleep 1 && ./node && sleep infinity
 
 # ====================
 

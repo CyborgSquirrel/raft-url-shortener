@@ -19,7 +19,6 @@ CONTAINER_REGISTRY_KEY_PATH=container-registry.key.json
 
 # Storage account
 STORAGE_ACCOUNT_NAME=cbdpstorage
-# STORAGE_ACCOUNT_TOKEN_PATH=access-token.key.txt
 STORAGE_ACCOUNT_KEY_PATH=storage-account.key.txt
 STORAGE_CONTAINER_NAME=cbdp-assignment-6
 
@@ -38,6 +37,13 @@ Deps () {
 Spare () {
   [ -n "$SPARE" ]
   return "$?"
+}
+
+Skip () {
+  local name=${1##tool:}
+  [ -z "${CMD_SKIP[$name]}" ] || return 0
+  CMD_SKIP[$name]=1
+  return 1
 }
 
 CXX () {
@@ -101,8 +107,7 @@ tool:executables-build-inner () {
 }
 
 tool:executables-build () {
-  [ -z "${CMD_SKIP[executables-build]}" ] || return 0
-  CMD_SKIP[executables-build]=1
+  Skip "$FUNCNAME" && return 0
 
   tool:builder-run ./tool executables-build-inner
 
@@ -122,8 +127,7 @@ tool:executables-build () {
 # Run on Docker
 
 tool:docker-build () {
-  [ -z "${CMD_SKIP[docker-build]}" ] || return 0
-  CMD_SKIP[docker-build]=1
+  Skip "$FUNCNAME" && return 0
 
   Deps && {
     tool:executables-build
@@ -301,14 +305,13 @@ tool:gen-env-vars () {
 
 tool:az-create-storage-account () {
   az storage account create \
-      --resource-group $RG_NAME \
-      --name $STORAGE_ACCOUNT_NAME \
-      --sku Standard_LRS
+    --resource-group $RG_NAME \
+    --name $STORAGE_ACCOUNT_NAME \
+    --sku Standard_LRS
 }
 
 tool:az-push () {
-  [ -z "${CMD_SKIP[az-push]}" ] || return 0
-  CMD_SKIP[az-push]=1
+  Skip "$FUNCNAME" && return 0
   
   Deps && {
     tool:docker-build
@@ -426,6 +429,7 @@ tool:az-deploy-nodes () {
       --account-key $( tool:az-storage-account-key ) \
       --name $node_name
 
+
     az container create \
       "${AZ_CONTAINER_ARGS[@]}" \
       --name $node_name \
@@ -433,8 +437,8 @@ tool:az-deploy-nodes () {
       --image $CONTAINER_REGISTRY_NAME.azurecr.io/cbdp_node \
       --ports "$NODE_PORT" "$API_PORT" "$TCP_PING_PORT" \
       -e "${ENV_VARS[@]}" "DISCOVERY_IP=$( tool:az-discovery-ip )" "NODE_IP_OVERRIDE=$node_name.northeurope.azurecontainer.io" \
-      --azure-file-volume-share-name "$node_name" \
       --azure-file-volume-mount-path /data \
+      --azure-file-volume-share-name "$node_name" \
       &
     pids+=($!)
   done

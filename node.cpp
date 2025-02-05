@@ -253,7 +253,7 @@ namespace discovery
   void worker()
   {
     // Connect to discovery service
-    logger.info() << "Connecting to discovery..." << std::endl;
+    logger.info() << "[discovery] Connecting..." << std::endl;
 
     util::Socket sock;
     sock.set_connect_timeout_ms(SOCK_CONNECT_TIMEOUT_MS);
@@ -279,7 +279,7 @@ namespace discovery
 
       // Register + ask for id if necessary
       {
-        logger.info() << "Registering with discovery..." << std::endl;
+        logger.info() << "[discovery] Registering..." << std::endl;
 
         proto::DiscoveryReq msg_req;
         {
@@ -319,7 +319,7 @@ namespace discovery
 
     // Subscribe to discovery
     {
-      logger.info() << "Subscribing to discovery..." << std::endl;
+      logger.info() << "[discovery] Subscribing..." << std::endl;
 
       proto::DiscoveryReq msg_req;
       msg_req.mutable_node_subscribe();
@@ -329,6 +329,7 @@ namespace discovery
     // Listen to node updates
     while (true)
     {
+      logger.debug() << "[discovery] Update..." << std::endl;
       proto::DiscoveryResp msg_resp = reader.read();
       switch (msg_resp.Content_case())
       {
@@ -339,6 +340,7 @@ namespace discovery
       break;
       default:
       {
+        logger.debug() << "[discovery] Unknown message type " << msg_resp.Content_case() << std::endl;
         continue;
       }
       break;
@@ -353,6 +355,7 @@ namespace discovery
         for (const auto &node : node_subscribe.nodes())
         {
           node_ips[node.id()] = node.ip();
+          logger.debug() << "node_ips[" << node.id() << "] = " << node.ip() << std::endl;
         }
       }
     }
@@ -857,11 +860,11 @@ void raft_state_worker()
             }
 
             std::thread t(
-                request_vote_worker,
-                pair.first,
-                worker_term,
-                std::ref(votes),
-                std::ref(votes_mx));
+              request_vote_worker,
+              pair.first,
+              worker_term,
+              std::ref(votes),
+              std::ref(votes_mx));
             threads.push_back(std::move(t));
           }
         }
@@ -875,7 +878,6 @@ void raft_state_worker()
       // Check if I won the vote
       if (votes >= raft_majority)
       {
-        logger.info() << "I won the vote!" << std::endl;
         success = true;
       }
 
@@ -883,6 +885,8 @@ void raft_state_worker()
         std::unique_lock<std::recursive_mutex> g(state_mx);
         if (success)
         {
+          logger.info() << "I won the vote!" << std::endl;
+
           my_role = Role::Leader;
           my_leader_id = discovery::my_node_id;
 
@@ -895,6 +899,7 @@ void raft_state_worker()
         }
         else
         {
+          logger.info() << "I lost the vote!" << std::endl;
           my_role = Role::Follower;
         }
       }

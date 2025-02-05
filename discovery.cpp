@@ -50,6 +50,8 @@ void client_worker(util::Socket sock, std::string ip) {
       switch (msg_req.Content_case()) {
         case proto::DiscoveryReq::kNodeRegister: {
           auto node_register = msg_req.node_register();
+          logger.debug() << "node_register.id()=" << node_register.id() << std::endl;
+          logger.debug() << "node_register.ip_override()=" << node_register.ip_override() << std::endl;
 
           // NOTE: This is kinda sorta hacky, but what can you do -_-.
           if (!node_register.ip_override().empty())
@@ -59,20 +61,18 @@ void client_worker(util::Socket sock, std::string ip) {
 
           uint32_t node_id = node_register.id();
 
-          // Assign an id to node, if it needs one
+          // Generate a new id for node, if it needs one
           if (node_id == 0) {
-            {
-              std::lock_guard<std::mutex> g(id_mx);
-              node_id = curr_node_id;
-              curr_node_id++;
-            }
+            std::lock_guard<std::mutex> g(id_mx);
+            node_id = curr_node_id;
+            curr_node_id++;
+          }
 
-            {
-              std::lock_guard<std::mutex> g(nodesIPs_mx);
-              nodesIPs[node_id] = ip;
-              nodesIPs_cv.notify_all();
-              epoch += 1;
-            }
+          { // Save node's id
+            std::lock_guard<std::mutex> g(nodesIPs_mx);
+            nodesIPs[node_id] = ip;
+            nodesIPs_cv.notify_all();
+            epoch += 1;
           }
 
           // Wait for all nodes to connect
@@ -120,28 +120,24 @@ void client_worker(util::Socket sock, std::string ip) {
     if (false) updater_mode: {
       logger.info() << "Switched to update mode" << std::endl;
     
-      util::u32 my_epoch = epoch;
+      util::u32 my_epoch = 0;
       while (true) {
-        // Send update
-        {
-          proto::DiscoveryResp msg_resp;
-          {
-            auto node_subscribe = msg_resp.mutable_node_subscribe();
-            for (const auto &pair : nodesIPs) {
-              auto node = node_subscribe->add_nodes();
-              node->set_id(pair.first);
-              node->set_ip(pair.second);
-            }
-          }
-          writer.write(msg_resp);
-        }
-      
         // Wait for nodesIPs to be changed
+        std::unique_lock<std::mutex> g(nodesIPs_mx);
+        nodesIPs_cv.wait(g, [&](){ return epoch > my_epoch; });
+        my_epoch = epoch;
+
+        // Send update
+        proto::DiscoveryResp msg_resp;
         {
-          std::unique_lock<std::mutex> g(nodesIPs_mx);
-          nodesIPs_cv.wait(g, [&](){ return epoch > my_epoch; });
-          my_epoch = epoch;
+          auto node_subscribe = msg_resp.mutable_node_subscribe();
+          for (const auto &pair : nodesIPs) {
+            auto node = node_subscribe->add_nodes();
+            node->set_id(pair.first);
+            node->set_ip(pair.second);
+          }
         }
+        writer.write(msg_resp);
       }
     }
   } catch (const util::SocketException &ex) {
