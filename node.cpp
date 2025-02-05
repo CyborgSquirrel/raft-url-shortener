@@ -562,7 +562,7 @@ void persistence_worker()
     i32 new_persistence_index = -1;
     {
       std::unique_lock<std::mutex> g(my_commit_index_mx);
-      my_commit_index_cv.wait(g, [&](){ return persistence_index < my_commit_index; });
+      my_commit_index_cv.wait(g, [&](){ return persistence_index <= my_commit_index; });
       new_persistence_index = my_commit_index;
     }
     
