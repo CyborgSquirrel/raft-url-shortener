@@ -6,7 +6,7 @@ set -x
 source vars.env
 
 PROTO_CPP_OUT=proto.gen/cpp
-DISCOVERY_IP_PATH=discovery-ip.tmp.txt
+AZ_DISCOVERY_IP_PATH=az-discovery-ip.tmp.txt
 
 DOCKER_LABEL=cbdp
 
@@ -18,9 +18,10 @@ CONTAINER_REGISTRY_NAME=cbdpgroup27a6
 CONTAINER_REGISTRY_KEY_PATH=container-registry.key.json
 
 # Storage account
-# STORAGE_ACCOUNT_NAME=cbdpstorage
-# STORAGE_ACCOUNT_TOKEN_PATH='access-token.key.txt'
-# STORAGE_CONTAINER_NAME=cbdp-assignment-5
+STORAGE_ACCOUNT_NAME=cbdpstorage
+# STORAGE_ACCOUNT_TOKEN_PATH=access-token.key.txt
+STORAGE_ACCOUNT_KEY_PATH=storage-account.key.txt
+STORAGE_CONTAINER_NAME=cbdp-assignment-6
 
 declare -A CMD_SKIP
 
@@ -37,19 +38,6 @@ Deps () {
 Spare () {
   [ -n "$SPARE" ]
   return "$?"
-}
-
-DiscoveryIp () {
-  [ "$#" -ge 1 ] && {
-    printf %s "$1" > "$DISCOVERY_IP_PATH"
-    shift
-  }
-  
-  [ -f "$DISCOVERY_IP_PATH" ] || {
-    Panic "Discovery IP not generated yet..."
-  }
-
-  cat "$DISCOVERY_IP_PATH"
 }
 
 CXX () {
@@ -214,34 +202,88 @@ tool:az-get-container-registry-key () {
     esac
   done
 
-  if [ -n "$force" ]; then
+  [ -n "$force" ] && {
     rm -f "$CONTAINER_REGISTRY_KEY_PATH"
-  fi
+  }
 
-  if [ -f "$CONTAINER_REGISTRY_KEY_PATH" ]; then
-    echo 'Container registry key already present'
-  else
+  [ -f "$CONTAINER_REGISTRY_KEY_PATH" ] || {
     # NOTE: Need to declare `key` as local first, and only set it to the result
     # of the subshell afterwards. Otherwise `set -e` doesn't work.
     local key
     key=$( az acr credential show --name "$CONTAINER_REGISTRY_NAME" --resource-group "$RG_NAME" )
     printf %s "$key" > "$CONTAINER_REGISTRY_KEY_PATH"
-  fi
+  }
 
-  CONTAINER_REGISTRY_USERNAME=$( cat "$CONTAINER_REGISTRY_KEY_PATH" | jq -r '.username' )
-  CONTAINER_REGISTRY_PASSWORD=$( cat "$CONTAINER_REGISTRY_KEY_PATH" | jq -r '.passwords[0].value' )
+  # CONTAINER_REGISTRY_USERNAME=$( cat "$CONTAINER_REGISTRY_KEY_PATH" | jq -r '.username' )
+  # CONTAINER_REGISTRY_PASSWORD=$( cat "$CONTAINER_REGISTRY_KEY_PATH" | jq -r '.passwords[0].value' )
 }
 
-tool:gen-az-args () {
-  [ -z "$AZ_ARGS" ] || return 0
+tool:az-container-registry-username () {
+  tool:az-get-container-registry-key "$@"
+  cat "$CONTAINER_REGISTRY_KEY_PATH" | jq -r '.username'
+}
+
+tool:az-container-registry-password () {
+  tool:az-get-container-registry-key "$@"
+  cat "$CONTAINER_REGISTRY_KEY_PATH" | jq -r '.passwords[0].value'
+}
+
+tool:az-storage-account-key () {
+  local force
+  while true; do
+    case "$1" in
+      -f|--force)
+        shift
+        force=1
+      ;;
+      *)
+        break
+      ;;
+    esac
+  done
+
+  [ -n "$force" ] && {
+    rm -f "$STORAGE_ACCOUNT_KEY_PATH"
+  }
+
+  [ -f "$STORAGE_ACCOUNT_KEY_PATH" ] || {
+    az storage account keys list \
+      --resource-group $RG_NAME \
+      --account-name $STORAGE_ACCOUNT_NAME \
+      --query "[0].value" --output tsv \
+      > "$STORAGE_ACCOUNT_KEY_PATH"
+  }
+
+  cat "$STORAGE_ACCOUNT_KEY_PATH"
+}
+
+# Azure deployment
+
+tool:az-discovery-ip () {
+  [ "$#" -ge 1 ] && {
+    printf %s "$1" > "$AZ_DISCOVERY_IP_PATH"
+    shift
+  }
+  
+  [ -f "$AZ_DISCOVERY_IP_PATH" ] || {
+    Panic "Discovery IP not generated yet..."
+  }
+
+  cat "$AZ_DISCOVERY_IP_PATH"
+}
+
+tool:gen-az-container-args () {
+  [ -z "$AZ_CONTAINER_ARGS" ] || return 0
 
   tool:az-get-container-registry-key
 
-  AZ_ARGS=(
-    -g "$RG_NAME"
+  AZ_CONTAINER_ARGS=(
+    -g $RG_NAME
     --restart-policy Always
-    --registry-username "$CONTAINER_REGISTRY_USERNAME"
-    --registry-password "$CONTAINER_REGISTRY_PASSWORD"
+    --registry-username $( tool:az-container-registry-username )
+    --registry-password $( tool:az-container-registry-password )
+    --azure-file-volume-account-name $STORAGE_ACCOUNT_NAME
+    --azure-file-volume-account-key $( tool:az-storage-account-key )
   )
 }
 
@@ -257,7 +299,12 @@ tool:gen-env-vars () {
   done
 }
 
-# Azure deployment
+tool:az-create-storage-account () {
+  az storage account create \
+      --resource-group $RG_NAME \
+      --name $STORAGE_ACCOUNT_NAME \
+      --sku Standard_LRS
+}
 
 tool:az-push () {
   [ -z "${CMD_SKIP[az-push]}" ] || return 0
@@ -330,34 +377,41 @@ tool:az-deploy-discovery () {
   Deps && {
     tool:az-push
   }
-  tool:gen-az-args
+  tool:gen-az-container-args
   tool:gen-env-vars
 
   tool:az-killall --filter discovery
 
   # Start discovery service
+  az storage share create \
+    --account-name $STORAGE_ACCOUNT_NAME \
+    --account-key $( tool:az-storage-account-key ) \
+    --name discovery
+
   local discovery
   discovery=$(
     az container create \
-      "${AZ_ARGS[@]}" \
+      "${AZ_CONTAINER_ARGS[@]}" \
       --name discovery \
       --dns-name-label discovery \
       --image "$CONTAINER_REGISTRY_NAME.azurecr.io"/cbdp_discovery \
       -e "${ENV_VARS[@]}" \
-      --ports "$DISCOVERY_PORT" "$TCP_PING_PORT"
+      --ports "$DISCOVERY_PORT" "$TCP_PING_PORT" \
+      --azure-file-volume-share-name discovery \
+      --azure-file-volume-mount-path /data
   )
 
   # Get discovery IP
   local discovery_ip
   discovery_ip=$( printf %s "$discovery" | jq -r .ipAddress.fqdn )
-  DiscoveryIp "$discovery_ip"
+  tool:az-discovery-ip "$discovery_ip"
 }
 
 tool:az-deploy-nodes () {
   Deps && {
     tool:az-push
   }
-  tool:gen-az-args
+  tool:gen-az-container-args
   tool:gen-env-vars
 
   tool:az-killall --filter node
@@ -367,13 +421,20 @@ tool:az-deploy-nodes () {
   for i in $( seq "$NODES_NO" ); do
     local node_name=node-$i
 
+    az storage share create \
+      --account-name $STORAGE_ACCOUNT_NAME \
+      --account-key $( tool:az-storage-account-key ) \
+      --name $node_name
+
     az container create \
-      "${AZ_ARGS[@]}" \
+      "${AZ_CONTAINER_ARGS[@]}" \
       --name $node_name \
       --dns-name-label $node_name \
       --image $CONTAINER_REGISTRY_NAME.azurecr.io/cbdp_node \
       --ports "$NODE_PORT" "$API_PORT" "$TCP_PING_PORT" \
-      -e "${ENV_VARS[@]}" "DISCOVERY_IP=$( DiscoveryIp )" "NODE_IP_OVERRIDE=$node_name.northeurope.azurecontainer.io" \
+      -e "${ENV_VARS[@]}" "DISCOVERY_IP=$( tool:az-discovery-ip )" "NODE_IP_OVERRIDE=$node_name.northeurope.azurecontainer.io" \
+      --azure-file-volume-share-name "$node_name" \
+      --azure-file-volume-mount-path /data \
       &
     pids+=($!)
   done
@@ -389,7 +450,7 @@ tool:az-helper () {
   Deps && {
     tool:docker-build
   }
-  docker run -it --env-file ./vars.env -e "DISCOVERY_IP=$( DiscoveryIp )" cbdp_helper "$@"
+  docker run -it --env-file ./vars.env -e "DISCOVERY_IP=$( tool:az-discovery-ip )" cbdp_helper "$@"
 }
 
 tool:az-exec () {
