@@ -107,6 +107,12 @@ struct LogEntry
   std::string command;
 };
 
+struct AppendEntryResult
+{
+  i32 log_index;
+  std::string short_url;
+};
+
 // Log
 std::vector<LogEntry> my_log;
 std::recursive_mutex my_log_mx;
@@ -165,7 +171,7 @@ struct LogEntryHandler {
 
 LogEntryHandler log_handler;
 
-i32 append_log_entry(const std::string &command, const std::string &url)
+AppendEntryResult append_log_entry(const std::string &command, const std::string &url)
 { // Create entry as a leader
   LogEntry log_entry;
   i32 index;
@@ -173,16 +179,22 @@ i32 append_log_entry(const std::string &command, const std::string &url)
     std::lock_guard<std::recursive_mutex> g(state_mx);
     log_entry.term = my_term;
   }
-  log_entry.command = url + " " + generate_short_url();
+  std::string short_url = generate_short_url();
+  log_entry.command = url + " " + short_url;
   
   if (!log_handler.append_entry(log_entry, true)) {
     logger.error() << "Failed to append log entry: " << log_entry.command << std::endl;
-    return -1;
+    return {};
   }
   index = my_log.size() - 1;
 
   logger.info() << "Appended log entry: " << index << " " << log_entry.term << " " << log_entry.command << std::endl;
-  return index;
+
+  AppendEntryResult result;
+  result.log_index = index;
+  result.short_url = short_url;
+
+  return result;
 }
 
 std::mutex my_commit_index_mx;
@@ -1120,7 +1132,7 @@ void api_worker(util::Socket sock)
       { // Handle get request
         logger.info() << "Received get request for '" << msg_in.url() << "', handling it :)" << std::endl;
         bool found = false;
-        std::string result = get_short_url(msg_in.url(), URL_STORAGE);
+        std::string result = get_long_url(msg_in.url(), URL_STORAGE);
         found = !result.empty();
         proto::ClientResponse msg_out;
         if (found)
@@ -1131,13 +1143,13 @@ void api_worker(util::Socket sock)
         else
         {
           msg_out.set_success(false);
-          msg_out.set_error("URL not found");
+          msg_out.set_error("URL not found:(");
         }
         writer.write(msg_out);
       }
       else if (msg_in.command() == SET)
       { // Handle set request
-        i32 log_index;
+        AppendEntryResult app_entry_res;
         {
           std::lock_guard<std::recursive_mutex> g(state_mx);
           {
@@ -1153,8 +1165,8 @@ void api_worker(util::Socket sock)
             { // Leader, append to log and notify heartbeat worker
               logger.info() << "Leader here, processing request" << std::endl;
               // append to my log
-              log_index = append_log_entry(msg_in.command(), msg_in.url());
-              update_node_ack(discovery::my_node_id, log_index);
+              app_entry_res = append_log_entry(msg_in.command(), msg_in.url());
+              update_node_ack(discovery::my_node_id, app_entry_res.log_index);
             }
           }
         }
@@ -1163,13 +1175,13 @@ void api_worker(util::Socket sock)
         {
           std::unique_lock<std::mutex> g(my_commit_index_mx);
           my_commit_index_cv.wait(g, [&]()
-                          { return my_commit_index >= log_index; });
+                          { return my_commit_index >= app_entry_res.log_index; });
         }
 
         logger.info() << "Request committed" << std::endl;
         proto::ClientResponse msg_out;
         msg_out.set_success(true);
-        msg_out.set_result("URL set");
+        msg_out.set_result(app_entry_res.short_url);
         writer.write(msg_out);
 
         // if (!result)
