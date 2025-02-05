@@ -138,11 +138,12 @@ void send_requests() {
             }
             
             writer.write(msg_req);
+            logger.info() << "[url='" << input_url << "'] Sent request" << std::endl;
 
             // Wait for response
             proto::ClientResponse msg_resp = reader.read();
             if (msg_resp.success()) {
-                logger.info() << "Received response: " << msg_resp.result() << std::endl;
+                logger.info() << "[url='" << input_url << "'] Received response: " << msg_resp.result() << std::endl;
                 msg_success = true;
             } else if (msg_resp.error() == "Not a leader"){
                 {
