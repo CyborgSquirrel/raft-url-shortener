@@ -168,7 +168,10 @@ void send_requests() {
                     }
                     node_ip = nodes_it->second;
                 }
-            } 
+            } else if (msg_resp.error() == "URL already exists"){
+                logger.info() << "URL already exists in the system. Corresponding short URL: " << msg_resp.result() << std::endl;
+                break;
+            }
             else {
                 logger.error() << "Request failed: " << msg_resp.error() << " Try again." << std::endl;
                 break;

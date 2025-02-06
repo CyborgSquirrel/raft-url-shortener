@@ -181,7 +181,7 @@ AppendEntryResult append_log_entry(const std::string &command, const std::string
     log_entry.term = my_term;
   }
   logger.debug() << "[url='" << url << "'] Generating shortened version..." << std::endl;
-  std::string short_url = generate_short_url();
+  std::string short_url = generate_short_url(URL_STORAGE);
   logger.debug() << "[url='" << url << "'] Generated shortened version!" << std::endl;
   log_entry.command = url + " " + short_url;
   
@@ -1189,6 +1189,19 @@ void api_worker(util::Socket sock)
             else
             { // Leader, append to log and notify heartbeat worker
               logger.info() << "[url='" << msg_in.url() << "'] Leader here, processing SET request..." << std::endl;
+
+              std::string url_already_there = check_url_already_committed(msg_in.url(), URL_STORAGE);
+
+              if (url_already_there != "")
+              {
+                logger.info() << "URL already exists" << std::endl;
+                proto::ClientResponse msg_out;
+                msg_out.set_success(false);
+                msg_out.set_error("URL already exists");
+                msg_out.set_result(url_already_there);
+                writer.write(msg_out);
+                continue;
+              }
 
               // append to my log
               app_entry_res = append_log_entry(msg_in.command(), msg_in.url());

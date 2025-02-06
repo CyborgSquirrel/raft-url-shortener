@@ -44,20 +44,55 @@ std::string get_long_url(const std::string& short_url, const std::string& file_n
     }
 }
 
-std::string generate_short_url() {
+std::string generate_short_url(const std::string& file_name) {
     const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     std::random_device rd;
     std::mt19937 generator(rd());
-
-    std::uniform_int_distribution<size_t> lengthDist(3, 8);  // Random length between 3 and 8
-    std::uniform_int_distribution<size_t> charDist(0, chars.size() - 1);
-
-    size_t length = lengthDist(generator);  // Generate a random length
-
+    bool found = true;
     std::string shortURL;
-    for (size_t i = 0; i < length; ++i) {
-        shortURL += chars[charDist(generator)];
+
+    while (found) {
+        shortURL = "";
+        std::uniform_int_distribution<size_t> lengthDist(3, 8);  // Random length between 3 and 8
+        std::uniform_int_distribution<size_t> charDist(0, chars.size() - 1);
+
+        size_t length = lengthDist(generator);  // Generate a random length
+
+        for (size_t i = 0; i < length; ++i) {
+            shortURL += chars[charDist(generator)];
+        }
+
+        // Check if short URL already exists
+        if(get_long_url(shortURL, file_name) == "") {
+            found = false;
+        }
     }
 
     return shortURL;
+}
+
+std::string check_url_already_committed(const std::string long_url, const std::string& file_name) {
+    std::ifstream url_file(file_name);
+    std::string line;
+    std::string found = "";
+
+    if (url_file.is_open())
+    {
+        while (std::getline(url_file, line))
+        {
+            std::istringstream iss(line);
+            std::string file_long_url, file_short_url;
+            if (iss >> file_long_url >> file_short_url)
+            {
+                if (file_long_url == long_url)
+                {
+                    found = file_short_url;
+                    break;
+                }
+            }
+        }
+        url_file.close();
+    }
+
+    return found;
 }
