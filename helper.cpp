@@ -129,52 +129,68 @@ void send_requests() {
         bool msg_success = false;
 
         while(!msg_success) {
+            try {
+                // Connect to node
+                util::Socket sock;
+                sock.connect(node_ip, API_PORT_STR);
+
+                util::MessageWriter<proto::ClientRequest> writer(sock);
+                util::MessageReader<proto::ClientResponse> reader(sock);
+
+                auto msg_req = proto::ClientRequest();
+                msg_req.set_url(input_url);
+
+                if (command_int == 1) {
+                    // GET command
+                    msg_req.set_command(GET);
+                } else if (command_int == 2) {
+                    // SET command
+                    msg_req.set_command(SET);
+                } else {
+                    logger.error() << "Something went wrong. Invalid command, try again." << std::endl;
+                    break;
+                }
             
-            // Connect to node
-            util::Socket sock;
-            sock.connect(node_ip, API_PORT_STR);
+                writer.write(msg_req);
+                logger.info() << "[url='" << input_url << "'] Sent request" << std::endl;
 
-            util::MessageWriter<proto::ClientRequest> writer(sock);
-            util::MessageReader<proto::ClientResponse> reader(sock);
+                // Wait for response
+                proto::ClientResponse msg_resp = reader.read();
+                if (msg_resp.success()) {
+                    logger.info() << "[url='" << input_url << "'] Received response: " << msg_resp.result() << std::endl;
+                    msg_success = true;
+                } else if (msg_resp.error() == "Not a leader"){
+                    {
+                        // Get next node
+                        std::lock_guard g(discovery::node_ips_mx);
+                        if (++nodes_it == discovery::node_ips.end()) {
+                            nodes_it = discovery::node_ips.begin();
+                        }
+                        node_ip = nodes_it->second;
+                    }
+                } else if (msg_resp.error() == "URL already exists"){
+                    logger.info() << "URL already exists in the system. Corresponding short URL: " << msg_resp.result() << std::endl;
+                    break;
+                }
+                else {
+                    logger.error() << "Request failed: " << msg_resp.error() << " Try again." << std::endl;
+                    break;
+                }
+            } catch (const util::SocketException &ex) {
+                logger.error() << "SocketException: "  << ex.what() << std::endl;
 
-            auto msg_req = proto::ClientRequest();
-            msg_req.set_url(input_url);
-
-            if (command_int == 1) {
-                // GET command
-                msg_req.set_command(GET);
-            } else if (command_int == 2) {
-                // SET command
-                msg_req.set_command(SET);
-            } else {
-                logger.error() << "Something went wrong. Invalid command, try again." << std::endl;
-                break;
-            }
-            
-            writer.write(msg_req);
-            logger.info() << "[url='" << input_url << "'] Sent request" << std::endl;
-
-            // Wait for response
-            proto::ClientResponse msg_resp = reader.read();
-            if (msg_resp.success()) {
-                logger.info() << "[url='" << input_url << "'] Received response: " << msg_resp.result() << std::endl;
-                msg_success = true;
-            } else if (msg_resp.error() == "Not a leader"){
-                {
-                    // Get next node
+                // pls work :fingers_crossed:
+                if (command_int == 1) {
+                    node_ip = pick_random_node();
+                } else if (command_int == 2) {
                     std::lock_guard g(discovery::node_ips_mx);
                     if (++nodes_it == discovery::node_ips.end()) {
                         nodes_it = discovery::node_ips.begin();
                     }
                     node_ip = nodes_it->second;
+                } else {
+                    // oh no
                 }
-            } else if (msg_resp.error() == "URL already exists"){
-                logger.info() << "URL already exists in the system. Corresponding short URL: " << msg_resp.result() << std::endl;
-                break;
-            }
-            else {
-                logger.error() << "Request failed: " << msg_resp.error() << " Try again." << std::endl;
-                break;
             }
         }
 
