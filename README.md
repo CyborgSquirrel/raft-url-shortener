@@ -1,3 +1,5 @@
+NOTE: Deployment process is described in `deployment.md`.
+
 # Project: URL shortener
 
 The goal of this project is to implement the storage backend for a transactional URL shortener service in C++ or RUST (c.f. [bit.ly](https://bit.ly)).

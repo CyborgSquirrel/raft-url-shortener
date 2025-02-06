@@ -4,23 +4,12 @@ set -e
 set -x
 
 source vars.env
+source deployment.env
 
 PROTO_CPP_OUT=proto.gen/cpp
 AZ_DISCOVERY_IP_PATH=az-discovery-ip.tmp.txt
 
 DOCKER_LABEL=cbdp
-
-RG_NAME=cbdp-resourcegroup-a6
-RG_LOCATION=northeurope
-
-# Container registry
-CONTAINER_REGISTRY_NAME=cbdpgroup27a6
-CONTAINER_REGISTRY_KEY_PATH=container-registry.key.json
-
-# Storage account
-STORAGE_ACCOUNT_NAME=cbdpstorage
-STORAGE_ACCOUNT_KEY_PATH=storage-account.key.txt
-STORAGE_CONTAINER_NAME=cbdp-assignment-6
 
 declare -A CMD_SKIP
 
@@ -310,6 +299,20 @@ tool:az-create-storage-account () {
     --sku Standard_LRS
 }
 
+tool:az-create-resource-group () {
+  az group create \
+    --name $RG_NAME \
+    --location $RG_LOCATION
+}
+
+tool:az-create-container-registry () {
+  az acr create \
+    --name $CONTAINER_REGISTRY_NAME \
+    --resource-group $RG_NAME \
+    --sku standard \
+    --admin-enabled true
+}
+
 tool:az-push () {
   Skip "$FUNCNAME" && return 0
   
@@ -330,7 +333,25 @@ tool:az-push () {
 }
 
 tool:az-attach () {
-  az container attach --resource-group $RG_NAME --name "$1"
+  local retry
+  while true; do
+    case "$1" in
+      -r|--retry)
+        shift
+        retry=1
+      ;;
+      *)
+        break
+      ;;
+    esac
+  done
+
+  while true; do
+    az container attach --resource-group $RG_NAME --name "$1"
+    [ -z "$retry" ] && {
+      break
+    }
+  done
 }
 
 tool:az-logs () {
@@ -429,7 +450,6 @@ tool:az-deploy-nodes () {
       --account-key $( tool:az-storage-account-key ) \
       --name $node_name
 
-
     az container create \
       "${AZ_CONTAINER_ARGS[@]}" \
       --name $node_name \
@@ -482,6 +502,23 @@ tool:az-exec () {
   for name in $( printf %s "$containers" ); do
     az container exec -g "$RG_NAME" -n "$name" --exec-command "$cmd"
   done
+}
+
+tool:az-eyecandy () {
+  local sess=az-eyecandy
+  tmux kill-session -t $sess || true
+  tmux new-session -t $sess -d
+
+  local idx=0
+  for i in $( seq "$NODES_NO" ); do
+    [ $idx -gt 0 ] && {
+      tmux split-window -t $sess -h
+    }
+    tmux send-keys -t $sess.$idx "./tool az-attach --retry node-$i" Enter
+    idx=$(( $idx + 1 ))
+  done
+  tmux select-layout -t $sess even-horizontal
+  tmux attach -t $sess
 }
 
 Main () {
