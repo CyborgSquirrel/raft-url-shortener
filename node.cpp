@@ -53,6 +53,7 @@ u32 SOCK_CONNECT_TIMEOUT_MS;
 std::string URL_STORAGE = "/data/helper_urls.txt";
 std::string LOG_STORAGE = "/data/log_file.txt";
 std::string COMMIT_IDX_STORAGE = "/data/commit_index.txt";
+std::string TERM_STORAGE = "/data/term.txt";
 std::string PERSISTENCE_INDEX_PATH = "/data/persistence-index.txt";
 
 // Random numbers
@@ -179,7 +180,9 @@ AppendEntryResult append_log_entry(const std::string &command, const std::string
     std::lock_guard<std::recursive_mutex> g(state_mx);
     log_entry.term = my_term;
   }
+  logger.debug() << "[url='" << url << "'] Generating shortened version..." << std::endl;
   std::string short_url = generate_short_url();
+  logger.debug() << "[url='" << url << "'] Generated shortened version!" << std::endl;
   log_entry.command = url + " " + short_url;
   
   if (!log_handler.append_entry(log_entry, true)) {
@@ -234,6 +237,21 @@ i32 get_my_commit_index()
   fin >> commit_index;
 
   return commit_index;
+}
+
+void restore_my_term()
+{
+  std::lock_guard<std::recursive_mutex> g(state_mx);
+
+  std::ifstream fin(TERM_STORAGE);
+  if (!fin.good())
+  {
+    my_term = 0;
+  }
+  else
+  {
+    fin >> my_term;
+  }
 }
 
 // Discovery service
@@ -402,8 +420,10 @@ TermStatus update_term(u32 term)
     {
       std::lock_guard<std::recursive_mutex> g(state_mx);
       my_term = term;
+      std::ofstream fout(TERM_STORAGE);
+      fout << my_term;
+      my_term_cv.notify_all();
     }
-    my_term_cv.notify_all();
     return TermStatus::ImBehind;
   }
   else
@@ -1168,9 +1188,12 @@ void api_worker(util::Socket sock)
             }
             else
             { // Leader, append to log and notify heartbeat worker
-              logger.info() << "Leader here, processing request" << std::endl;
+              logger.info() << "[url='" << msg_in.url() << "'] Leader here, processing SET request..." << std::endl;
+
               // append to my log
               app_entry_res = append_log_entry(msg_in.command(), msg_in.url());
+
+              logger.debug() << "[url='" << msg_in.url() << "'] Committing..." << std::endl;
               update_node_ack(discovery::my_node_id, app_entry_res.log_index);
             }
           }
@@ -1183,17 +1206,12 @@ void api_worker(util::Socket sock)
                           { return my_commit_index >= app_entry_res.log_index; });
         }
 
+        logger.debug() << "[url='" << msg_in.url() << "'] Committed!" << std::endl;
         logger.info() << "Request committed" << std::endl;
         proto::ClientResponse msg_out;
         msg_out.set_success(true);
         msg_out.set_result(app_entry_res.short_url);
         writer.write(msg_out);
-
-        // if (!result)
-        // {
-        //   msg_out.set_error("Quorum not achieved");
-        // }
-        // writer.write(msg_out);
       }
       else
       {
@@ -1300,6 +1318,8 @@ int main()
 
   // Get commit index
   my_commit_index = get_my_commit_index();
+
+  restore_my_term();
 
   HEARTBEAT_TIMEOUT_MS = std::stoi(util::getenv("HEARTBEAT_TIMEOUT_MS"));
   ELECTION_TIMEOUT_MIN_MS = std::stoi(util::getenv("ELECTION_TIMEOUT_MIN_MS"));
