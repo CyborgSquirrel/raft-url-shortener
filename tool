@@ -179,6 +179,45 @@ tool:docker-helper () {
   docker run -it --network cbdp_nodes --env-file ./vars.env -e 'DISCOVERY_IP=discovery' cbdp_helper "$@"
 }
 
+tool:docker-attach () {
+  local retry
+  while true; do
+    case "$1" in
+      -r|--retry)
+        shift
+        retry=1
+      ;;
+      *)
+        break
+      ;;
+    esac
+  done
+
+  while true; do
+    docker container attach "$1" || true
+    [ -z "$retry" ] && {
+      break
+    }
+  done
+}
+
+tool:docker-eyecandy () {
+  local sess=docker-eyecandy
+  tmux kill-session -t $sess || true
+  tmux new-session -t $sess -d
+
+  local idx=0
+  for i in $( seq "$NODES_NO" ); do
+    [ $idx -gt 0 ] && {
+      tmux split-window -t $sess -h
+    }
+    tmux send-keys -t $sess.$idx "./tool docker-attach --retry project-url-shortener-team-27-node-$i" Enter
+    idx=$(( $idx + 1 ))
+  done
+  tmux select-layout -t $sess even-horizontal
+  tmux attach -t $sess
+}
+
 # Azure credentials
 
 tool:az-get-container-registry-key () {
